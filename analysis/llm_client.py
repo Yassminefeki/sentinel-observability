@@ -28,18 +28,41 @@ class LLMProvider(Protocol):
 
 
 class FallbackProvider:
-    """Offline provider: returns a templated report, never calls the network."""
+    """Offline provider: returns a templated report, never calls the network.
+
+    `reason` says why no LLM report was produced (shown to the operator). The text always
+    starts with "[offline fallback report" so the analyzer and the evaluation can tell it
+    apart from a real report.
+    """
 
     name = "fallback"
 
+    def __init__(self, reason: str = "no LLM configured") -> None:
+        self.reason = reason
+
     def generate(self, prompt: str) -> str:
-        first_lines = "\n".join(prompt.strip().splitlines()[:6])
+        # Keep the facts (anomaly, trust score), not the instructions written for the model.
+        keep = ("An anomaly was detected", "Observability trust score")
+        facts = [line for line in prompt.splitlines() if line.startswith(keep)]
         return (
-            "[offline fallback report - no LLM configured]\n"
-            "Summary of the evidence provided:\n"
-            f"{first_lines}\n"
-            "Recommended action: inspect the service's recent error logs and its dependencies."
+            f"[offline fallback report - {self.reason}]\n\n"
+            + "".join(f"{line}\n\n" for line in facts)
+            + "No AI analysis for this incident: use the evidence on the dashboard (KPI "
+            "history, error spans, logs, dependencies). Recommended action: inspect the "
+            "service's recent error logs and its dependencies."
         )
+
+
+def failure_reason(exc: Exception) -> str:
+    """Short reason for the operator, without the provider's raw error text."""
+    text = str(exc)
+    if "HTTP 429" in text:
+        return "LLM rate limit reached (HTTP 429), retry later"
+    if "HTTP 401" in text or "HTTP 403" in text:
+        return "LLM key rejected"
+    if isinstance(exc, TimeoutError) or "timed out" in text:
+        return "LLM call timed out"
+    return f"LLM call failed ({type(exc).__name__})"
 
 
 class OpenAICompatibleProvider:
@@ -112,4 +135,4 @@ def generate(prompt: str) -> str:
         if isinstance(provider, FallbackProvider):
             raise
         log.warning("provider %s failed (%s), using fallback", provider.name, exc)
-        return FallbackProvider().generate(prompt)
+        return FallbackProvider(failure_reason(exc)).generate(prompt)

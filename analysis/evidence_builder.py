@@ -12,6 +12,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from analysis.trust import summary as trust_summary
 from storage import elastic, mongodb, neo4j_store
 
 log = logging.getLogger(__name__)
@@ -134,8 +135,14 @@ def evidence_to_prompt(evidence: dict[str, Any]) -> str:
         "Using ONLY the evidence below, write a short incident report in Markdown with the "
         "sections: Summary, Probable root cause (say how confident you are), Impact "
         "(which upstream services are affected), Recommended actions (most urgent first). "
-        "Say explicitly when evidence is missing.\n\n"
+        "Say explicitly when evidence is missing.\n"
     )
+    if evidence.get("trust"):
+        header += (
+            f"Observability trust score of this evidence: {trust_summary(evidence['trust'])}. "
+            "Lower your confidence accordingly when it is not high.\n"
+        )
+    header += "\n"
     body = "".join(
         _section(title, evidence.get(key))
         for key, title in (

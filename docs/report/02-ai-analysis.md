@@ -29,9 +29,29 @@ section contains the error and the analysis continues with the others (tested wi
 down, and live when Elasticsearch security was switched on before the app had its
 credentials).
 
+## Observability trust score
+
+Before the prompt is built, `analysis/trust.py` scores the evidence itself, 0–100, four
+components of 25 points:
+
+| Component | Full score when | Lower when |
+|---|---|---|
+| Freshness | the incident was raised within 60 s of the end of its window | detection lagged (0 from 10 minutes): stalled pipeline, stale data |
+| Observations | 30 KPI windows in the last 15 minutes and ≥ 30 calls in the anomalous window | few windows (gaps, new service) or few calls (a z-score over 3 calls is weak) |
+| Signals | metrics, traces and logs each returned data | a source answered with nothing (half) or failed (zero) |
+| Graph | the service has neighbours in Neo4j (0.7) and dependencies or upstream callers (0.3) | the service is unknown to the graph or Neo4j is down |
+
+High ≥ 75, medium ≥ 50, low below. The score and its notes ("3 calls in the anomalous
+window", "no logs in the window", ...) are stored on the incident (`trust`), shown on the
+dashboard and written into the prompt, which asks the model to lower its confidence when
+the score is not high. A separate **detection confidence** grades the detection itself:
+z-score ≥ 6 high, ≥ 4 medium; the low-volume error rule high at ≥ 80 % errors, medium
+otherwise; the low-volume latency rule medium.
+
 ## Prompt
 
-The prompt states the anomaly (service, metric, value, baseline mean, z-score, window) and
+The prompt states the anomaly (service, metric, value, baseline mean, z-score, window), the
+trust score, and
 asks for a short Markdown report with fixed sections: **Summary**, **Probable root cause**
 (with a confidence level), **Impact** (upstream services) and **Recommended actions**, using
 only the evidence and saying when evidence is missing. Each evidence section is serialized

@@ -69,3 +69,38 @@ def test_generate_falls_back_when_remote_fails(monkeypatch):
     with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
         report = llm_client.generate("Service: cart\nMetric: latency")
     assert report.startswith("[offline fallback report")
+
+
+PROMPT = (
+    "You are an SRE assistant.\n"
+    "An anomaly was detected on service 'cart': metric p95_ms = 49.3\n"
+    "Using ONLY the evidence below, write a report.\n"
+    "Observability trust score of this evidence: 96/100 (high): no logs in the window.\n"
+    "## KPI history\n[]\n"
+)
+
+
+def test_fallback_states_the_reason_and_keeps_only_facts(monkeypatch):
+    monkeypatch.setenv("LLM_API_KEY", "gsk_test")
+    monkeypatch.setenv("LLM_MODEL", "test-model")
+    error = urllib.error.HTTPError(
+        "https://llm.test", 429, "Too Many Requests", {}, io.BytesIO(b"org_secret limit")
+    )
+    with mock.patch("urllib.request.urlopen", side_effect=error):
+        report = llm_client.generate(PROMPT)
+    assert report.startswith("[offline fallback report - LLM rate limit reached (HTTP 429)")
+    assert "An anomaly was detected on service 'cart'" in report
+    assert "trust score of this evidence: 96/100" in report
+    assert "You are an SRE assistant" not in report and "Using ONLY" not in report
+    assert "org_secret" not in report  # the provider's raw error is not shown
+
+
+def test_failure_reasons():
+    assert llm_client.failure_reason(RuntimeError("LLM API returned HTTP 401: x")) == (
+        "LLM key rejected"
+    )
+    assert llm_client.failure_reason(TimeoutError()) == "LLM call timed out"
+    assert llm_client.failure_reason(ValueError("x")) == "LLM call failed (ValueError)"
+    assert FallbackProvider().generate("x").startswith(
+        "[offline fallback report - no LLM configured]"
+    )

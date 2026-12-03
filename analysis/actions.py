@@ -74,23 +74,33 @@ EXECUTABLE_KINDS = AUTOMATIC_KINDS | {"disable_feature_flags"}
 
 
 def propose_actions(
-    incident: dict[str, Any], report: str = "", active_flags: dict[str, str] | None = None
+    incident: dict[str, Any],
+    report: str = "",
+    active_flags: dict[str, str] | None = None,
+    auto_rollback: bool = False,
 ) -> list[Action]:
-    """Rule-based proposals from the incident metric and the demo flags currently on."""
+    """Rule-based proposals from the incident metric and the demo flags currently on.
+
+    `auto_rollback` (decided by the caller from the trust score and detection confidence)
+    lets the flag rollback run without an operator; every other action keeps its mode.
+    """
     service = incident.get("service", "unknown")
     metric = incident.get("metric", "")
     shown = format_value(metric, incident.get("value"))
+    auto_kinds = AUTOMATIC_KINDS | ({"disable_feature_flags"} if auto_rollback else set())
     proposals = [
         Action("notify", service, ApprovalMode.AUTOMATIC, f"{metric} anomaly ({shown})"),
         Action("annotate", service, ApprovalMode.AUTOMATIC, "attach the analysis report"),
     ]
     if active_flags:
         names = ", ".join(f"{k}={v}" for k, v in sorted(active_flags.items()))
-        proposals.append(
-            Action("disable_feature_flags", service, ApprovalMode.OPERATOR,
-                   f"fault flags related to {service} are on: {names}",
-                   {"flags": sorted(active_flags)})
-        )
+        rollback = Action("disable_feature_flags", service, ApprovalMode.OPERATOR,
+                          f"fault flags related to {service} are on: {names}",
+                          {"flags": sorted(active_flags)})
+        if auto_rollback:
+            rollback.mode = ApprovalMode.AUTOMATIC
+            rollback.reason += " (automatic: high trust score and detection confidence)"
+        proposals.append(rollback)
     if metric == "error_rate":
         if not active_flags:
             proposals.append(
@@ -114,7 +124,7 @@ def propose_actions(
                    "traffic changed sharply: check callers and the load generator")
         )
     for a in proposals:
-        if a.kind not in AUTOMATIC_KINDS:
+        if a.kind not in auto_kinds:
             a.mode = ApprovalMode.OPERATOR
     return proposals
 

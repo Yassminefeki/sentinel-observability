@@ -181,3 +181,23 @@ _HEADING = re.compile(r"^(#{1,6})(?=\s)", re.MULTILINE)
 def demote_headings(markdown: str | None, level: int = 4) -> str:
     """Render the LLM report's headings at `level` at most, so they fit inside an incident."""
     return _HEADING.sub(lambda m: "#" * max(level, len(m.group(1))), markdown or "")
+
+
+TRUST_ICON = {"high": "🟢", "medium": "🟡", "low": "🔴"}
+
+
+def trust_line(inc: dict[str, Any]) -> str | None:
+    """'🟢 Trust 82/100 (high) · confidence high: <notes>', or None for older incidents."""
+    trust = inc.get("trust")
+    if not isinstance(trust, dict) or "score" not in trust:
+        return None
+    lvl = trust.get("level", "?")
+    parts = [f"{TRUST_ICON.get(lvl, '⚪')} Observability trust **{trust['score']}/100** ({lvl})"]
+    if inc.get("detection_confidence"):
+        parts.append(f"detection confidence **{inc['detection_confidence']}**")
+    comps = trust.get("components") or {}
+    if comps:
+        parts.append(", ".join(f"{k} {v}/25" for k, v in comps.items()))
+    line = " · ".join(parts)
+    notes = trust.get("notes") or []
+    return line + (f"  \n_{'; '.join(notes)}_" if notes else "")
