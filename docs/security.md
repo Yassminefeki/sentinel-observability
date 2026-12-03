@@ -103,6 +103,21 @@ and the old `.env` on the app node, then `up -d` on both.
 The remaining G1 items are on the app side: "viewer cannot approve" (dashboard) and "`audit`
 filled" after an approval.
 
+## Wrong or missing credentials on the app node
+
+At start-up the detector checks MongoDB and Redis, and the analyzer checks MongoDB and Redis
+(required) plus Neo4j and Elasticsearch (evidence only); `common/connectivity.py`. Each
+problem is one log line naming the database, the user and the `.env` variable to fix,
+without the password, for example:
+
+```
+MongoDB: authentication failed for user 'sentinel_app': wrong user name or password. Check MONGODB_URI in .env.
+```
+
+A credentials or permission problem with a required database stops the service (exit code
+78) instead of logging a traceback every cycle; an unreachable database only warns and the
+service keeps retrying. The dashboard shows the same messages as red banners.
+
 ## Dashboard roles
 
 The dashboard is **read-only** for everyone by default (viewer): no Approve, Reject or
