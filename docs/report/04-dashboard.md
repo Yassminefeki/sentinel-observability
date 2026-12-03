@@ -19,7 +19,9 @@ only the page body reruns and an open incident stays open); off by default.
 ## Roles
 
 Read-only for everyone by default. Operators sign in from the sidebar (name + shared
-`OPERATOR_PASSWORD`); only then do Approve, Reject and Mark resolved appear. Decisions go
+`OPERATOR_PASSWORD`); only then do Approve, Reject, Mark resolved and Resolve all appear (Resolve all closes
+every open or action-proposed incident, one audited update each, and skips incidents the
+analyzer is working on). Decisions go
 through the atomic `decide_action` helper with actor `operator:<name>`, so the audit trail
 records who decided what; if someone else decided first, the operator is told instead of
 overwriting. Live check: with no password configured, the Incidents page shows no decision
