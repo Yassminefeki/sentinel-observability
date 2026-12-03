@@ -7,9 +7,8 @@ Runs on Nour's PC with the system Python (standard library only). Values are nev
   python3 scripts/credentials.py generate                # fill every empty access-control
                                                          #   variable in .env (backup first)
   python3 scripts/credentials.py app-file                # write sentinel-app-credentials.env
-                                                         #   for Yesmine, then send it by Taildrop:
-  tailscale file cp sentinel-app-credentials.env yesmine-pc:
-  shred -u sentinel-app-credentials.env
+                                                         #   for Yesmine, then send it once over
+                                                         #   Tailscale (docs/security.md, step 3)
 
 Existing values are never changed (no silent rotation). Usernames get the suggested names
 from docs/security.md; passwords are 32 random URL-safe characters (safe in connection URIs).
@@ -173,8 +172,9 @@ def main(argv: list[str] | None = None) -> int:
 
     out = Path(a.out)
     _write_private(out, app_block(env))
-    print(f"wrote {out} (mode 600). Send it, then delete it:")
-    print(f"  tailscale file cp {out} yesmine-pc: && shred -u {out}")
+    print(f"wrote {out} (mode 600). Send it once over Tailscale, then delete it:")
+    print(f"  nc -l -N {env.get('NOUR_TS_IP', '<NOUR_TS_IP>')} 8090 < {out}   # waits for Yesmine")
+    print(f"  shred -u {out}                                  # after she confirms")
     return 0
 
 

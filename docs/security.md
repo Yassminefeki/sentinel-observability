@@ -51,13 +51,21 @@ with Yesmine first.
      -e SENTINEL_SECURITY=1 --entrypoint python metrics-consumer \
      -m pytest -q tests/integration                                 # data + permission tests
    ```
-3. Hand the app credentials to Yesmine by Taildrop, never Git, PRs or chat:
+3. Hand the app credentials to Yesmine once, inside the Tailscale tunnel (WireGuard-encrypted;
+   never Git, PRs or chat). Taildrop cannot be used: it only works between devices of the same
+   Tailscale account, and `yesmine-pc` belongs to hers. The file goes over port 8090, which her
+   PC may reach; stop the benchmark API first so the port is free:
    ```bash
    python3 scripts/credentials.py app-file
-   tailscale file cp sentinel-app-credentials.env yesmine-pc:
-   shred -u sentinel-app-credentials.env
+   docker compose -f docker-compose.data.yml --profile bench stop bench-api
+   nc -l -N <NOUR_TS_IP> 8090 < sentinel-app-credentials.env   # Nour: serves one connection, exits
+   nc <NOUR_TS_IP> 8090 > sentinel-app-credentials.env         # Yesmine, while Nour's waits
+   chmod 600 sentinel-app-credentials.env                      # Yesmine
+   shred -u sentinel-app-credentials.env                       # Nour, once she confirms
    ```
-   She receives it with `sudo tailscale file get ~/` and deletes it after merging.
+   (`sudo apt install netcat-openbsd` if `nc` is missing.) Fallback if port 8090 is not
+   reachable: encrypt the file with `gpg --symmetric sentinel-app-credentials.env`, send the
+   `.gpg` file by any channel, and give her the passphrase by phone or in person.
 4. App node: Yesmine merges the file into her `.env` (table below), runs
    `docker compose -f docker-compose.app.yml up -d`, checks the dashboard and the analyzer
    logs, then deletes the file.
