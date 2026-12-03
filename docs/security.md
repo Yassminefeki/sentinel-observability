@@ -15,40 +15,85 @@ a username/password pair is set, nothing changes.
 | | `MONGO_READONLY_*` (natural-language query page) | `read` on `sentinel` |
 | | root (`MONGO_ROOT_*`) | administration, bench API, `db-users` only |
 | Redis | `REDIS_INGEST_*` | `sentinel:*` keys: read and write; publish on `sentinel:*`; no dangerous commands |
-| | `REDIS_APP_*` | read `sentinel:*`; `SET`/`EXPIRE`/`DEL` on `incident:*` (dedup locks); subscribe to `sentinel:*` |
+| | `REDIS_APP_*` | **read-only** on `sentinel:*`, publish/subscribe on `sentinel:*`; writes only through two selectors: `(~incident:* +get +exists +ttl +set +expire +del)` for the detector's dedup locks and `(~sentinel:notifications +lpush +ltrim +expire)` for the action engine's notifications |
 | | `default` (`REDIS_PASSWORD`) | administration |
 | Elasticsearch | `ES_INGEST_*` | write and manage `sentinel-logs-*`, manage index templates |
 | | `ES_APP_*` | read `sentinel-logs-*` |
 | | `elastic` (`ELASTIC_PASSWORD`) | administration; `kibana_system` for Kibana |
 | Neo4j | `neo4j` | Community edition: one user, no roles (see limitations) |
 
-Verified for Redis against a real server: the ingest user cannot touch keys outside
-`sentinel:*` or run `FLUSHALL`; the app user cannot write KPIs or run `CONFIG`.
+Verified against a real Redis 7 server (3 Dec): every operation of the app code is allowed
+(dedup lock, KPI and heartbeat reads, the action engine's `MULTI` + `LPUSH` / `LTRIM` /
+`EXPIRE` / `PUBLISH` on `sentinel:notifications`, the dashboard's `LRANGE` / `LLEN`), and the
+app user is denied `DEL`, `EXPIRE`, `SET`, `HSET` or `LPUSH` on any other key, `FLUSHALL`,
+`FLUSHDB`, `CONFIG`, `KEYS`, `ACL`, `SHUTDOWN`, `DEBUG`. The ingest user cannot write
+`incident:*` or keys outside `sentinel:*`, nor run admin commands.
 
-## Switching it on (both PCs, same values)
+## Switching it on
 
-1. Choose passwords and fill the "Access control" block of `.env` on **both** PCs:
-   all `*_INGEST_*` and `*_APP_*` pairs, `MONGO_READONLY_*`, `ES_SECURITY_ENABLED=true`,
-   `ELASTIC_PASSWORD`, `KIBANA_SYSTEM_PASSWORD`.
-2. Data node:
+**This restarts the data node** (Redis, Elasticsearch, Kibana, the consumers) and, from that
+moment, the app node can no longer connect until it has the new credentials: agree on a time
+with Yesmine first.
+
+1. Data node, generate the credentials (fills only empty variables, keeps a private backup
+   `.env.before-security`, never prints a value):
    ```bash
-   docker compose -f docker-compose.data.yml up -d          # recreates redis, elasticsearch, consumers
-   docker compose -f docker-compose.data.yml logs db-users  # "created" / "put" lines
+   python3 scripts/credentials.py status
+   python3 scripts/credentials.py generate
+   ```
+2. Restart with security on and check:
+   ```bash
+   ./scripts/data-node.sh up                     # ends with RESULT: OK
+   docker compose -f docker-compose.data.yml logs db-users          # "created" / "put" lines
    docker compose -f docker-compose.data.yml run --rm --no-deps --entrypoint python db-users \
-     -m storage.access_control --check
+     -m storage.access_control --check                              # every user "exists"
+   docker compose -f docker-compose.data.yml run --rm --no-deps -v "$PWD:/app" \
+     -e SENTINEL_SECURITY=1 --entrypoint python metrics-consumer \
+     -m pytest -q tests/integration                                 # data + permission tests
    ```
-   `db-users` runs at every `up` and is idempotent (it updates passwords and roles).
-3. App node `.env`: point the clients at the app users:
+3. Hand the app credentials to Yesmine by Taildrop, never Git, PRs or chat:
+   ```bash
+   python3 scripts/credentials.py app-file
+   tailscale file cp sentinel-app-credentials.env yesmine-pc:
+   shred -u sentinel-app-credentials.env
    ```
-   MONGODB_URI=mongodb://<MONGO_APP_USERNAME>:<MONGO_APP_PASSWORD>@<NOUR_TS_IP>:27017/?authSource=admin
-   REDIS_URL=redis://<REDIS_APP_USERNAME>:<REDIS_APP_PASSWORD>@<NOUR_TS_IP>:6379/0
-   ELASTICSEARCH_USERNAME=<ES_APP_USERNAME>
-   ELASTICSEARCH_PASSWORD=<ES_APP_PASSWORD>
-   ```
-   then `docker compose -f docker-compose.app.yml up -d`.
-4. Check: `./scripts/check-data-node.sh` (consumers running, lag 0) and the dashboard.
+   She receives it with `sudo tailscale file get ~/` and deletes it after merging.
+4. App node: Yesmine merges the file into her `.env` (table below), runs
+   `docker compose -f docker-compose.app.yml up -d`, checks the dashboard and the analyzer
+   logs, then deletes the file.
 
-To switch back, empty the variables and run `up -d` again on both PCs.
+### Variables Yesmine must set on the app node
+
+| Variable | Value | Used by |
+|---|---|---|
+| `MONGODB_URI` | `mongodb://sentinel_app:<pw>@100.66.211.28:27017/?authSource=admin` | detector, analyzer, dashboard, scenarios, evaluation |
+| `MONGODB_READONLY_URI` | `mongodb://sentinel_readonly:<pw>@…` | "Ask a question" page (must never write) |
+| `REDIS_URL` | `redis://sentinel_app:<pw>@100.66.211.28:6379/0` | detector, dashboard, action engine |
+| `ELASTICSEARCH_URL` | `http://100.66.211.28:9200` | analyzer, dashboard |
+| `ELASTICSEARCH_USERNAME`, `ELASTICSEARCH_PASSWORD` | `sentinel_app`, `<pw>` | analyzer, dashboard (`storage/elastic.py` logs in when both are set) |
+| `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD` | `bolt://100.66.211.28:7687`, `neo4j`, `<pw>` | analyzer, dashboard (unchanged: Community has one user) |
+
+She does not need any admin password (`MONGO_ROOT_*`, `REDIS_PASSWORD`, `ELASTIC_PASSWORD`)
+nor any `*_INGEST_*` value. `MONGODB_READONLY_URI` is new: her "Ask a question" page should
+read it instead of `MONGODB_URI`.
+
+To switch back: restore `.env.before-security` on the data node (`cp .env.before-security .env`)
+and the old `.env` on the app node, then `up -d` on both.
+
+### Permission tests (Gate G1)
+
+`tests/integration/test_security.py` (run in step 2) proves, without writing anything:
+
+- MongoDB: `sentinel_readonly` reads but cannot insert, update or delete; `sentinel_app` writes
+  only `incidents`, `experiments`, `audit` (and cannot delete); `sentinel_ingest` cannot read
+  the `admin` database.
+- Redis (`ACL DRYRUN`): the app user's allowed and denied commands listed above; the ingest
+  user cannot touch `incident:*`; a wrong password is rejected.
+- Elasticsearch: anonymous requests are refused; `sentinel_app` can search but not write or
+  delete; `sentinel_ingest` writes only `sentinel-logs-*` and cannot manage security.
+
+The remaining G1 items are on the app side: "viewer cannot approve" (dashboard) and "`audit`
+filled" after an approval.
 
 ## Audit
 

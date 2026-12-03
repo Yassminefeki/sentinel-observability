@@ -77,4 +77,10 @@ def test_redis_start_script_adds_acl_users():
         }
     )
     assert args.count("--user") == 2 and ">p1" in args and ">p2" in args
-    assert "~incident:*" in args and "-@dangerous" in args
+    assert "-@dangerous" in args
+    # app user: read-only root, writes only through the two selectors
+    assert "(~incident:* +get +exists +ttl +set +expire +del)" in args
+    assert "(~sentinel:notifications +lpush +ltrim +expire)" in args
+    app = args[args.index("app") :]
+    root_rules = app[: next(i for i, a in enumerate(app) if a.startswith("("))]
+    assert not {"+set", "+del", "+expire", "+@write"} & set(root_rules)
