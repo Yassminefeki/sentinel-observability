@@ -222,6 +222,7 @@ services:
 
   traces-consumer:    # otel.traces -> MongoDB (spans) + Neo4j (service graph)
     <<: *consumer
+    mem_limit: 384m   # span-id cache + pending children: 199 MiB of 256 measured on 3 Dec
     command: ["python", "-m", "ingestion.traces_consumer"]
     environment: *consumer-env
     depends_on:
