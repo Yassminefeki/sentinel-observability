@@ -23,6 +23,7 @@ class Settings:
     llm_api_key: str
     llm_model: str
     llm_base_url: str
+    demo_flagd_file: str = "/flagd/demo.flagd.json"
 
     # Kafka topics (fixed data contract, see docs/telemetry-formats.md)
     topic_metrics: str = "otel.metrics"
@@ -42,6 +43,7 @@ class Settings:
             llm_api_key=_env("LLM_API_KEY"),
             llm_model=_env("LLM_MODEL"),
             llm_base_url=_env("LLM_BASE_URL"),
+            demo_flagd_file=_env("DEMO_FLAGD_FILE", "/flagd/demo.flagd.json"),
         )
 
 

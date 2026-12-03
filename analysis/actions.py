@@ -1,10 +1,30 @@
-"""Action engine: proposes automatic or operator-approved remediation actions."""
+"""Action engine: proposes actions for an incident and executes the ones allowed to run.
+
+- Automatic actions (notify, annotate) run as soon as the analyzer proposes them.
+- Operator actions run only after an operator approves them on the dashboard; the
+  analyzer executes approved actions on its next cycle.
+- Only `disable_feature_flags` has a real effect (it switches the demo's fault flags off);
+  restart/scale/check actions are guidance for the operator and are marked "manual".
+
+Action status: proposed -> (approved | rejected) -> (done | manual | failed).
+"""
 
 from __future__ import annotations
 
+import json
+import logging
+import time
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
+
+from analysis.flags import FlagStore
+
+log = logging.getLogger(__name__)
+
+NOTIFICATIONS_KEY = "sentinel:notifications"
+NOTIFICATIONS_MAX = 200
+NOTIFICATIONS_TTL_S = 24 * 3600  # Redis runs with noeviction: every app key needs a TTL
 
 
 class ApprovalMode(StrEnum):
@@ -19,7 +39,8 @@ class Action:
     mode: ApprovalMode
     reason: str
     params: dict[str, Any] = field(default_factory=dict)
-    status: str = "proposed"  # proposed | approved | rejected | done
+    status: str = "proposed"
+    result: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -29,15 +50,20 @@ class Action:
             "reason": self.reason,
             "params": self.params,
             "status": self.status,
+            "result": self.result,
         }
 
 
 # Only low-risk actions may run without an operator.
 AUTOMATIC_KINDS = {"notify", "annotate"}
+# Kinds the engine can actually perform; every other kind is guidance for the operator.
+EXECUTABLE_KINDS = AUTOMATIC_KINDS | {"disable_feature_flags"}
 
 
-def propose_actions(incident: dict[str, Any], report: str = "") -> list[Action]:
-    """Rule-based proposals from the incident metric (the LLM report is attached, not parsed)."""
+def propose_actions(
+    incident: dict[str, Any], report: str = "", active_flags: dict[str, str] | None = None
+) -> list[Action]:
+    """Rule-based proposals from the incident metric and the demo flags currently on."""
     service = incident.get("service", "unknown")
     metric = incident.get("metric", "")
     value = incident.get("value")
@@ -45,13 +71,23 @@ def propose_actions(incident: dict[str, Any], report: str = "") -> list[Action]:
         Action("notify", service, ApprovalMode.AUTOMATIC, f"{metric} anomaly ({value})"),
         Action("annotate", service, ApprovalMode.AUTOMATIC, "attach the analysis report"),
     ]
+    if active_flags:
+        names = ", ".join(f"{k}={v}" for k, v in sorted(active_flags.items()))
+        proposals.append(
+            Action("disable_feature_flags", service, ApprovalMode.OPERATOR,
+                   f"fault flags related to {service} are on: {names}",
+                   {"flags": sorted(active_flags)})
+        )
     if metric == "error_rate":
-        proposals += [
-            Action("rollback_or_disable_feature_flag", service, ApprovalMode.OPERATOR,
-                   "error rate above baseline: check recent changes and feature flags"),
+        if not active_flags:
+            proposals.append(
+                Action("check_recent_changes", service, ApprovalMode.OPERATOR,
+                       "error rate above baseline: check recent deploys and configuration")
+            )
+        proposals.append(
             Action("restart_service", service, ApprovalMode.OPERATOR,
-                   "errors persist after the flag check"),
-        ]
+                   "errors persist after the change is reverted")
+        )
     elif metric == "p95_ms":
         proposals += [
             Action("scale_out", service, ApprovalMode.OPERATOR,
@@ -70,8 +106,62 @@ def propose_actions(incident: dict[str, Any], report: str = "") -> list[Action]:
     return proposals
 
 
-def execute(action: Action, approved: bool = False) -> bool:
-    """TODO: execute the action. Operator actions require explicit approval."""
-    if action.mode is ApprovalMode.OPERATOR and not approved:
-        return False
-    return True
+class Executor:
+    """Performs actions. `redis_client` and `flags` are injected so tests can fake them."""
+
+    def __init__(self, redis_client: Any, flags: FlagStore) -> None:
+        self.redis = redis_client
+        self.flags = flags
+
+    def run(self, action: dict[str, Any], incident: dict[str, Any]) -> dict[str, Any]:
+        """Execute one action dict if allowed; return the updated dict (never raises)."""
+        kind, status = action.get("kind"), action.get("status", "proposed")
+        allowed = status == "approved" or (
+            status == "proposed" and action.get("mode") == ApprovalMode.AUTOMATIC
+        )
+        if not allowed:
+            return action
+        try:
+            if kind not in EXECUTABLE_KINDS:
+                return {**action, "status": "manual",
+                        "result": "no automation for this action: perform it manually"}
+            result = getattr(self, f"_{kind}")(action, incident)
+            return {**action, "status": "done", "result": result}
+        except Exception as exc:
+            log.warning("action %s on %s failed: %s", kind, action.get("target"), exc)
+            return {**action, "status": "failed", "result": f"{type(exc).__name__}: {exc}"[:300]}
+
+    def _notify(self, action: dict[str, Any], incident: dict[str, Any]) -> str:
+        message = json.dumps(
+            {
+                "time": time.time(),
+                "incident_id": incident.get("id"),
+                "service": incident.get("service"),
+                "metric": incident.get("metric"),
+                "value": incident.get("value"),
+                "text": action.get("reason"),
+            },
+            default=str,
+        )
+        pipe = self.redis.pipeline()
+        pipe.lpush(NOTIFICATIONS_KEY, message)
+        pipe.ltrim(NOTIFICATIONS_KEY, 0, NOTIFICATIONS_MAX - 1)
+        pipe.expire(NOTIFICATIONS_KEY, NOTIFICATIONS_TTL_S)
+        pipe.publish(NOTIFICATIONS_KEY, message)
+        pipe.execute()
+        return "notification published"
+
+    def _annotate(self, action: dict[str, Any], incident: dict[str, Any]) -> str:
+        return "report attached to the incident"
+
+    def _disable_feature_flags(self, action: dict[str, Any], incident: dict[str, Any]) -> str:
+        if not self.flags.available():
+            raise FileNotFoundError(f"flag file not mounted at {self.flags.path}")
+        previous = self.flags.disable(list(action.get("params", {}).get("flags", [])))
+        if not previous:
+            return "flags were already off"
+        return "switched off: " + ", ".join(f"{k} (was {v})" for k, v in previous.items())
+
+
+def recent_notifications(redis_client: Any, n: int = 20) -> list[dict[str, Any]]:
+    return [json.loads(x) for x in redis_client.lrange(NOTIFICATIONS_KEY, 0, n - 1)]
