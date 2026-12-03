@@ -117,7 +117,6 @@ Unique on `(trace_id, span_id)`. Expires after `SPAN_TTL_HOURS` (6: the demo pro
 | channel `sentinel:kpi` | pub/sub | one JSON KPI document each time a window closes |
 
 | `incident:dedup:<service>:<metric>` | string | detector dedup lock (`SET NX EX`, 300 s), see `try_acquire_incident_lock` |
-| `sentinel:notifications` | list + pub/sub channel | last 200 `notify` actions as JSON (`time`, `incident_id`, `service`, `metric`, `value`, `text`); TTL 24 h, refreshed on each push |
 
 The detector can `SUBSCRIBE sentinel:kpi` to react as soon as a window closes, and read
 `get_kpi_series()` for the baseline (no MongoDB query needed for the last 2 h).
