@@ -10,9 +10,14 @@ import pandas as pd
 import streamlit as st
 
 from analysis.actions import recent_notifications
+from common.config import get_settings
+from dashboard import auth
 from storage import mongodb, neo4j_store, redis_store
 
 st.set_page_config(page_title="Sentinel", layout="wide")
+if "auth" not in st.session_state:
+    st.session_state.auth = auth.AuthState()
+AUTH: auth.AuthState = st.session_state.auth
 CACHE_S = 10
 
 
@@ -194,36 +199,68 @@ def page_incidents() -> None:
             else:
                 st.info("Analysis pending.")
             acts = inc.get("actions") or []
-            for i, act in enumerate(acts):
+            if not AUTH.is_operator and any(
+                a.get("mode") == "operator" and a.get("status", "proposed") == "proposed"
+                for a in acts
+            ):
+                st.caption("Read-only: sign in as operator (sidebar) to approve or reject.")
+            for act in acts:
                 c1, c2, c3 = st.columns([6, 1, 1])
                 c1.write(f"**{act['kind']}** ({act['mode']}, {act.get('status', 'proposed')}): "
                          f"{act['reason']}")
+                if act.get("decided_by"):
+                    c1.caption(f"Decided by {act['decided_by']}")
                 if act.get("result"):
                     c1.caption(f"Result: {act['result']}")
-                pending = act["mode"] == "operator" and act.get("status", "proposed") == "proposed"
-                if pending and c2.button("Approve", key=f"ok-{inc['id']}-{i}"):
-                    _set_action_status(inc, i, "approved")
-                if pending and c3.button("Reject", key=f"no-{inc['id']}-{i}"):
-                    _set_action_status(inc, i, "rejected")
-            if inc.get("status") != "resolved" and st.button(
-                "Mark resolved", key=f"res-{inc['id']}"
+                if auth.can_decide(AUTH, act):
+                    if c2.button("Approve", key=f"ok-{inc['id']}-{act['id']}"):
+                        _decide(inc, act, "approved")
+                    if c3.button("Reject", key=f"no-{inc['id']}-{act['id']}"):
+                        _decide(inc, act, "rejected")
+            if (
+                AUTH.is_operator
+                and inc.get("status") != "resolved"
+                and st.button("Mark resolved", key=f"res-{inc['id']}")
             ):
-                mongodb.update_incident(inc["id"], {"status": "resolved"})
+                auth.resolve(AUTH, mongodb, inc["id"])
                 incidents.clear()
                 st.rerun()
 
 
-def _set_action_status(inc: dict, index: int, status: str) -> None:
-    # Re-read the incident: the cached copy may predate the analyzer's last update.
-    fresh = mongodb.get_incident(inc["id"]) or inc
-    acts = list(fresh.get("actions") or [])
-    if index < len(acts) and acts[index].get("status", "proposed") == "proposed":
-        acts[index] = {**acts[index], "status": status}
-        mongodb.update_incident(inc["id"], {"actions": acts})
-        if status == "approved":
-            st.toast("Approved: the analyzer runs it within 20 s")
+def _decide(inc: dict, act: dict, decision: str) -> None:
+    # One atomic update of this action only (storage decide_action): if someone else
+    # decided it first, nothing is overwritten and the operator is told.
+    if auth.decide(AUTH, mongodb, inc["id"], act, decision):
+        st.toast("Approved: the analyzer runs it within 20 s" if decision == "approved"
+                 else "Rejected")
+    else:
+        st.toast("Already decided by someone else: refreshed")
     incidents.clear()
     st.rerun()
+
+
+def sidebar_login() -> None:
+    operator_password = get_settings().operator_password
+    with st.sidebar:
+        st.divider()
+        if AUTH.is_operator:
+            st.caption(f"Signed in: **{AUTH.actor}**")
+            if st.button("Sign out"):
+                auth.logout(AUTH)
+                st.rerun()
+            return
+        if not auth.login_enabled(operator_password):
+            st.caption("Read-only dashboard (operator login disabled).")
+            return
+        with st.form("operator-login", clear_on_submit=True):
+            st.caption("Viewer (read-only). Operators sign in to decide actions.")
+            name = st.text_input("Your name")
+            password = st.text_input("Operator password", type="password")
+            if st.form_submit_button("Sign in as operator"):
+                msg = auth.login(AUTH, name, password, operator_password)
+                if AUTH.is_operator:
+                    st.rerun()
+                st.error(msg)
 
 
 PAGES = {
@@ -236,4 +273,5 @@ PAGES = {
 choice = st.sidebar.radio("Sentinel", list(PAGES))
 if st.sidebar.button("Refresh"):
     st.cache_data.clear()
+sidebar_login()
 PAGES[choice]()
