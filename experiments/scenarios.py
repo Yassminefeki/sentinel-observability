@@ -35,20 +35,45 @@ DEFAULT_FLAGD_FILE = "/flagd/demo.flagd.json"
 
 @dataclass(frozen=True)
 class Scenario:
+    """One fault-injection scenario. The frozen specification lives here; `spec` prints it
+    as the table in docs/experiments.md (a unit test keeps the two identical)."""
+
     name: str
     description: str
     flag: str  # flagd flag key ("" for the baseline run)
     variant: str  # variant switched on during the run
     target_service: str  # service whose KPIs should move first
-    expected_metrics: tuple[str, ...]  # KPI(s) the detector should flag
+    expected_metrics: tuple[str, ...]  # KPI(s) the detector should flag on the target
     duration_s: int = 300
-    also_affected: tuple[str, ...] = field(default_factory=tuple)  # upstream victims
+    also_affected: tuple[str, ...] = field(default_factory=tuple)  # callers that may fail too
+    expected_root_cause: str = ""  # what a correct analysis names
+    expected_remediation: str = ""  # action the engine should propose
+    cooldown_s: int = 600  # no-fault time after the run, before the next scenario
+    in_suite: bool = True  # False: kept for manual runs, excluded from `suite` and the scores
+
+    @property
+    def detected_on(self) -> tuple[str, ...]:
+        """Services where an incident counts as a detection (target first)."""
+        return (self.target_service, *self.also_affected)
 
 
-# Flag keys and variants from the demo's src/flagd/demo.flagd.json.
+def _off(flag: str) -> str:
+    return f"disable_feature_flags [{flag}]"
+
+
+# Flag keys and variants verified against the demo's src/flagd/demo.flagd.json (3 Dec 2026).
 SCENARIOS: list[Scenario] = [
     Scenario(
-        "baseline", "Normal traffic, no fault (false-positive reference)", "", "", "-", (), 600
+        "baseline",
+        "Normal traffic, no fault: false-positive reference",
+        "",
+        "",
+        "-",
+        (),
+        duration_s=3600,
+        expected_root_cause="none (every incident is a false positive)",
+        expected_remediation="none",
+        cooldown_s=0,
     ),
     Scenario(
         "payment-failure",
@@ -58,6 +83,8 @@ SCENARIOS: list[Scenario] = [
         "payment",
         ("error_rate",),
         also_affected=("checkout", "frontend"),
+        expected_root_cause="payment rejects charges (paymentFailure)",
+        expected_remediation=_off("paymentFailure"),
     ),
     Scenario(
         "payment-unreachable",
@@ -67,6 +94,8 @@ SCENARIOS: list[Scenario] = [
         "checkout",
         ("error_rate",),
         also_affected=("frontend",),
+        expected_root_cause="checkout cannot reach payment (paymentUnreachable)",
+        expected_remediation=_off("paymentUnreachable"),
     ),
     Scenario(
         "cart-failure",
@@ -76,6 +105,8 @@ SCENARIOS: list[Scenario] = [
         "cart",
         ("error_rate",),
         also_affected=("frontend", "checkout"),
+        expected_root_cause="cart operations fail (cartFailure)",
+        expected_remediation=_off("cartFailure"),
     ),
     Scenario(
         "ad-failure",
@@ -85,6 +116,8 @@ SCENARIOS: list[Scenario] = [
         "ad",
         ("error_rate",),
         also_affected=("frontend",),
+        expected_root_cause="ad requests fail (adFailure)",
+        expected_remediation=_off("adFailure"),
     ),
     Scenario(
         "ad-high-cpu",
@@ -94,6 +127,8 @@ SCENARIOS: list[Scenario] = [
         "ad",
         ("p95_ms",),
         also_affected=("frontend",),
+        expected_root_cause="ad is CPU-bound, latency rises (adHighCpu)",
+        expected_remediation=_off("adHighCpu"),
     ),
     Scenario(
         "product-catalog-lock",
@@ -103,6 +138,9 @@ SCENARIOS: list[Scenario] = [
         "product-catalog",
         ("p95_ms",),
         also_affected=("frontend", "recommendation", "checkout"),
+        expected_root_cause="product-catalog requests wait on a lock "
+        "(productCatalogLockContention)",
+        expected_remediation=_off("productCatalogLockContention"),
     ),
     Scenario(
         "recommendation-cache",
@@ -112,6 +150,9 @@ SCENARIOS: list[Scenario] = [
         "recommendation",
         ("p95_ms",),
         also_affected=("frontend",),
+        expected_root_cause="recommendation cache broken, slower responses "
+        "(recommendationCacheFailure)",
+        expected_remediation=_off("recommendationCacheFailure"),
     ),
     Scenario(
         "shipping-slowdown",
@@ -120,7 +161,10 @@ SCENARIOS: list[Scenario] = [
         "5sec",
         "shipping",
         ("p95_ms",),
-        also_affected=("checkout", "frontend"),
+        also_affected=("quote", "checkout", "frontend"),
+        expected_root_cause="shipping quotes for international orders take 5 s "
+        "(intlShippingSlowdown)",
+        expected_remediation=_off("intlShippingSlowdown"),
     ),
     Scenario(
         "kafka-queue",
@@ -130,6 +174,11 @@ SCENARIOS: list[Scenario] = [
         "accounting",
         ("p95_ms",),
         also_affected=("fraud-detection", "checkout"),
+        expected_root_cause="Kafka consumers fall behind (kafkaQueueProblems)",
+        expected_remediation=_off("kafkaQueueProblems"),
+        # accounting and fraud-detection did not appear in the live service list on 3 Dec:
+        # excluded from the suite until their presence is confirmed (docs/experiments.md)
+        in_suite=False,
     ),
     Scenario(
         "homepage-flood",
@@ -139,8 +188,45 @@ SCENARIOS: list[Scenario] = [
         "frontend",
         ("request_rate",),
         also_affected=("frontend-proxy", "product-catalog"),
+        expected_root_cause="traffic surge on the home page (loadGeneratorFloodHomepage)",
+        expected_remediation=_off("loadGeneratorFloodHomepage"),
     ),
 ]
+
+
+def suite_scenarios() -> list[Scenario]:
+    """Fault scenarios that make up the measured suite, in run order."""
+    return [s for s in SCENARIOS if s.flag and s.in_suite]
+
+
+def _minutes(seconds: int) -> str:
+    return f"{seconds // 60} min" if seconds else "-"
+
+
+def spec_table() -> str:
+    """The frozen scenario specification as a Markdown table (docs/experiments.md)."""
+    rows = [
+        "| Scenario | Flag = variant | Target | Detected on | Expected KPI | Expected root cause "
+        "| Expected remediation | Duration | Cooldown | In suite |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for s in SCENARIOS:
+        flag = f"{s.flag} = {s.variant}" if s.flag else "-"
+        rows.append(
+            f"| {s.name} | {flag} | {s.target_service} | "
+            f"{', '.join(s.detected_on) if s.flag else '-'} | "
+            f"{', '.join(s.expected_metrics) or '-'} | {s.expected_root_cause} | "
+            f"{s.expected_remediation} | {_minutes(s.duration_s)} | {_minutes(s.cooldown_s)} | "
+            f"{'yes' if s.in_suite else '**no**'} |"
+        )
+    total = sum(s.duration_s + s.cooldown_s for s in suite_scenarios())
+    rows += [
+        "",
+        f"Suite: {len(suite_scenarios())} fault scenarios, about "
+        f"{total / 3600:.1f} h including cooldowns; baseline run separately "
+        f"({_minutes(get('baseline').duration_s)}).",
+    ]
+    return "\n".join(rows) + "\n"
 
 
 def get(name: str) -> Scenario:
@@ -234,6 +320,10 @@ def run(
         "target_service": scenario.target_service,
         "expected_metrics": list(scenario.expected_metrics),
         "also_affected": list(scenario.also_affected),
+        "expected_root_cause": scenario.expected_root_cause,
+        "expected_remediation": scenario.expected_remediation,
+        "cooldown_s": scenario.cooldown_s,
+        "in_suite": scenario.in_suite,
         "duration_s": duration,
         "status": "running",
     }
@@ -281,13 +371,30 @@ def _countdown(seconds: float) -> None:
     print()
 
 
-def suite(flags: FlagFile, gap_s: int, names: list[str] | None, duration_s: int | None) -> None:
-    chosen = [get(n) for n in names] if names else [s for s in SCENARIOS if s.flag]
+def suite(
+    flags: FlagFile,
+    gap_s: int | None,
+    names: list[str] | None,
+    duration_s: int | None,
+    start_from: str | None = None,
+) -> None:
+    """Run the suite in order; each scenario is followed by its own cooldown (or `gap_s`).
+
+    `start_from` resumes an interrupted suite at that scenario (the earlier ones are skipped).
+    """
+    chosen = [get(n) for n in names] if names else suite_scenarios()
+    if start_from:
+        order = [s.name for s in chosen]
+        if start_from not in order:
+            raise SystemExit(f"--from {start_from!r} is not in the run list: {', '.join(order)}")
+        chosen = chosen[order.index(start_from) :]
     for i, s in enumerate(chosen):
+        print(f"[{i + 1}/{len(chosen)}] ", end="")
         run(s, flags, duration_s)
-        if i < len(chosen) - 1:
-            print(f"cool-down {gap_s} s (lets the baseline recover)")
-            _countdown(gap_s)
+        cooldown = s.cooldown_s if gap_s is None else gap_s
+        if i < len(chosen) - 1 and cooldown:
+            print(f"cool-down {cooldown} s (lets the baseline recover)")
+            _countdown(cooldown)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -296,11 +403,15 @@ def main(argv: list[str] | None = None) -> None:
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list", help="show the scenarios")
+    sub.add_parser("spec", help="print the frozen specification (Markdown table)")
     r = sub.add_parser("run", help="run one scenario")
     r.add_argument("name")
     s = sub.add_parser("suite", help="run several scenarios with a cool-down between them")
-    s.add_argument("names", nargs="*", help="default: every fault scenario")
-    s.add_argument("--gap", type=int, default=600, help="seconds between scenarios (default 600)")
+    s.add_argument("names", nargs="*", help="default: every scenario marked in_suite")
+    s.add_argument(
+        "--gap", type=int, help="seconds between scenarios (default: each one's cooldown)"
+    )
+    s.add_argument("--from", dest="start_from", help="resume an interrupted suite at this scenario")
     rs = sub.add_parser("restore", help="set every flag back to off")
     for p in (r, s, rs):
         p.add_argument("--flagd-file", default=DEFAULT_FLAGD_FILE)
@@ -314,16 +425,19 @@ def main(argv: list[str] | None = None) -> None:
         if a.cmd == "list":
             for sc in SCENARIOS:
                 flag = f"{sc.flag}={sc.variant}" if sc.flag else "-"
+                mark = "" if sc.in_suite else "  (not in suite)"
                 print(
                     f"{sc.name:<22} {flag:<36} {sc.target_service:<16} "
-                    f"{','.join(sc.expected_metrics) or '-':<14} {sc.duration_s} s"
+                    f"{','.join(sc.expected_metrics) or '-':<14} {sc.duration_s} s{mark}"
                 )
+        elif a.cmd == "spec":
+            print(spec_table(), end="")
         elif a.cmd == "run":
             sc = get(a.name)
             flags = FlagFile(a.flagd_file) if sc.flag and not a.dry_run else None
             run(sc, flags, a.duration, a.variant, a.dry_run)
         elif a.cmd == "suite":
-            suite(FlagFile(a.flagd_file), a.gap, a.names, a.duration)
+            suite(FlagFile(a.flagd_file), a.gap, a.names, a.duration, a.start_from)
         elif a.cmd == "restore":
             print("reset to off:", FlagFile(a.flagd_file).reset_all() or "nothing to change")
     except KeyboardInterrupt:

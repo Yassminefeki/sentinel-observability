@@ -1,28 +1,53 @@
 # Fault injection and detection quality (D5, D6, D11)
 
-## Scenarios
+## Scenarios (frozen specification)
 
 `experiments/scenarios.py` switches the OpenTelemetry Demo's feature flags (flagd) by
 editing `src/flagd/demo.flagd.json` in place; flagd reloads the file within seconds. Each
-run is stored in MongoDB `experiments` with its target service and time window: the ground
-truth for the evaluation.
+run is stored in MongoDB `experiments` with its target service, time window and the
+expectations below: the ground truth for the evaluation.
 
-| Scenario | Flag = variant | Target | Expected KPI | Also affected |
-|---|---|---|---|---|
-| baseline | – (10 min, no fault) | – | – | – |
-| payment-failure | paymentFailure = 50% | payment | error_rate | checkout, frontend |
-| payment-unreachable | paymentUnreachable = on | checkout | error_rate | frontend |
-| cart-failure | cartFailure = 50% | cart | error_rate | frontend, checkout |
-| ad-failure | adFailure = on | ad | error_rate | frontend |
-| ad-high-cpu | adHighCpu = on | ad | p95_ms | frontend |
-| product-catalog-lock | productCatalogLockContention = on | product-catalog | p95_ms | frontend, recommendation, checkout |
-| recommendation-cache | recommendationCacheFailure = on | recommendation | p95_ms | frontend |
-| shipping-slowdown | intlShippingSlowdown = 5sec | shipping | p95_ms | checkout, frontend |
-| kafka-queue | kafkaQueueProblems = on | accounting | p95_ms | fraud-detection, checkout |
-| homepage-flood | loadGeneratorFloodHomepage = on | frontend | request_rate | frontend-proxy, product-catalog |
+The table is generated from the code (`python -m experiments.scenarios spec`); a unit test
+fails if the two differ, so change the scenario in the code and paste the new output here.
 
-Fault runs last 5 minutes by default (`--duration`). The flag names come from the demo's
-`demo.flagd.json`; `list` shows the table above.
+<!-- spec:start -->
+| Scenario | Flag = variant | Target | Detected on | Expected KPI | Expected root cause | Expected remediation | Duration | Cooldown | In suite |
+|---|---|---|---|---|---|---|---|---|---|
+| baseline | - | - | - | - | none (every incident is a false positive) | none | 60 min | - | yes |
+| payment-failure | paymentFailure = 50% | payment | payment, checkout, frontend | error_rate | payment rejects charges (paymentFailure) | disable_feature_flags [paymentFailure] | 5 min | 10 min | yes |
+| payment-unreachable | paymentUnreachable = on | checkout | checkout, frontend | error_rate | checkout cannot reach payment (paymentUnreachable) | disable_feature_flags [paymentUnreachable] | 5 min | 10 min | yes |
+| cart-failure | cartFailure = 50% | cart | cart, frontend, checkout | error_rate | cart operations fail (cartFailure) | disable_feature_flags [cartFailure] | 5 min | 10 min | yes |
+| ad-failure | adFailure = on | ad | ad, frontend | error_rate | ad requests fail (adFailure) | disable_feature_flags [adFailure] | 5 min | 10 min | yes |
+| ad-high-cpu | adHighCpu = on | ad | ad, frontend | p95_ms | ad is CPU-bound, latency rises (adHighCpu) | disable_feature_flags [adHighCpu] | 5 min | 10 min | yes |
+| product-catalog-lock | productCatalogLockContention = on | product-catalog | product-catalog, frontend, recommendation, checkout | p95_ms | product-catalog requests wait on a lock (productCatalogLockContention) | disable_feature_flags [productCatalogLockContention] | 5 min | 10 min | yes |
+| recommendation-cache | recommendationCacheFailure = on | recommendation | recommendation, frontend | p95_ms | recommendation cache broken, slower responses (recommendationCacheFailure) | disable_feature_flags [recommendationCacheFailure] | 5 min | 10 min | yes |
+| shipping-slowdown | intlShippingSlowdown = 5sec | shipping | shipping, quote, checkout, frontend | p95_ms | shipping quotes for international orders take 5 s (intlShippingSlowdown) | disable_feature_flags [intlShippingSlowdown] | 5 min | 10 min | yes |
+| kafka-queue | kafkaQueueProblems = on | accounting | accounting, fraud-detection, checkout | p95_ms | Kafka consumers fall behind (kafkaQueueProblems) | disable_feature_flags [kafkaQueueProblems] | 5 min | 10 min | **no** |
+| homepage-flood | loadGeneratorFloodHomepage = on | frontend | frontend, frontend-proxy, product-catalog | request_rate | traffic surge on the home page (loadGeneratorFloodHomepage) | disable_feature_flags [loadGeneratorFloodHomepage] | 5 min | 10 min | yes |
+
+Suite: 9 fault scenarios, about 2.2 h including cooldowns; baseline run separately (60 min).
+<!-- spec:end -->
+
+- **Detected on**: an incident on any of these services, between the fault start and 2 min
+  after its end, counts as a detection (the target first: `On target` in the evaluation).
+- **Expected root cause**: the analysis report counts as correct if its root-cause section
+  names the target service (experiments/evaluation.py, `names_service`).
+- **Expected remediation**: the action engine proposes `disable_feature_flags` for the
+  injected flag (`proposes_flag_rollback`); `analysis/flags.py` lists the flags it may
+  propose for each service.
+- Variants verified against the demo's `demo.flagd.json` (3 Dec 2026); the runner re-checks
+  them against the actual file at start and refuses an unknown flag or variant.
+
+Freeze decisions (to confirm together at the P1 meeting, then merge):
+
+1. **kafka-queue is out of the suite.** Its target `accounting` (and `fraud-detection`) did not
+   appear in the live service list on 3 Dec (the demo runs in minimal mode), and
+   `analysis/flags.py` has no entry for `accounting`: it could not be detected or remediated,
+   which would lower recall for a reason unrelated to the detector. It stays runnable by hand.
+2. **Baseline: 60 min**, run once per measurement session after the 10-minute detector
+   warm-up; every incident during it is a false positive.
+3. **Cooldown: 10 min** after every fault scenario, so each one starts from a normal baseline.
+4. Count: 10 fault scenarios are defined (11 entries with the baseline); **9 are in the suite**.
 
 ## Running (on Yesmine's PC, where the demo and its flag file are)
 
@@ -31,8 +56,9 @@ DEMO_DIR=~/opentelemetry-demo     # the demo checkout
 APP="docker compose -f docker-compose.app.yml run --rm --no-deps -v $DEMO_DIR/src/flagd:/flagd detector"
 $APP python -m experiments.scenarios list
 $APP python -m experiments.scenarios run payment-failure          # one scenario
-$APP python -m experiments.scenarios run baseline                 # false-positive reference
-$APP python -m experiments.scenarios suite --gap 600              # all faults, 10 min apart (~2.5 h)
+$APP python -m experiments.scenarios run baseline                 # false-positive reference (60 min)
+$APP python -m experiments.scenarios suite                        # the 9 suite scenarios (~2.2 h)
+$APP python -m experiments.scenarios suite --from cart-failure    # resume after an interruption
 $APP python -m experiments.scenarios restore                      # every flag back to off
 ```
 
