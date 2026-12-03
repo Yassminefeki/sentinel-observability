@@ -38,7 +38,7 @@ def root_cause_section(report: str) -> str:
     if start < 0:
         return text
     end = text.find("\n#", start + len("root cause"))
-    return text[start:end if end > 0 else start + ROOT_CAUSE_SECTION_CHARS]
+    return text[start : end if end > 0 else start + ROOT_CAUSE_SECTION_CHARS]
 
 
 def names_service(report: str | None, service: str) -> bool:
@@ -122,7 +122,14 @@ def evaluate(
 ) -> Report:
     """Pure function: match incidents to fault windows."""
     grace = timedelta(seconds=grace_s)
-    faults = [e for e in experiments if e.get("flag") and e.get("start")]
+    faults = [  # runs of scenarios outside the frozen suite (in_suite false) are not scored
+        e
+        for e in experiments
+        if e.get("flag")
+        and e.get("start")
+        and e.get("in_suite", True)
+        and e.get("status") != "invalid"  # closed by hand after a failed run: not scored
+    ]
     report = Report(since=since, until=until, grace_s=grace_s)
     explained: set[int] = set()
 
