@@ -1,10 +1,10 @@
 import threading
 
-import mongomock
 import pytest
 
 from dashboard import auth
 from storage import mongodb
+from tests.unit.fake_mongo import AtomicDatabase
 
 PASSWORD = "correct horse battery staple"
 
@@ -99,7 +99,7 @@ def test_buttons_only_for_pending_operator_actions_with_an_id():
 # --------------------------------------- end to end with Nour's storage helper
 @pytest.fixture
 def db(monkeypatch):
-    fake = mongomock.MongoClient(tz_aware=True)["sentinel"]
+    fake = AtomicDatabase()
     monkeypatch.setattr(mongodb, "get_db", lambda: fake)
     return fake
 
