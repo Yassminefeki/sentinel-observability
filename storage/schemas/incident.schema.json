@@ -2,15 +2,126 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Incident",
   "type": "object",
-  "required": ["service", "metric", "value", "zscore", "status", "created_at"],
+  "required": [
+    "service",
+    "metric",
+    "value",
+    "zscore",
+    "status",
+    "created_at"
+  ],
   "properties": {
-    "service": {"type": "string"},
-    "metric": {"type": "string"},
-    "value": {"type": "number"},
-    "zscore": {"type": "number"},
-    "status": {"enum": ["open", "analyzing", "action_proposed", "resolved"]},
-    "created_at": {"type": "string", "format": "date-time"},
-    "report": {"type": ["string", "null"]},
-    "actions": {"type": "array", "items": {"type": "object"}}
+    "service": {
+      "type": "string"
+    },
+    "metric": {
+      "type": "string"
+    },
+    "value": {
+      "type": "number"
+    },
+    "zscore": {
+      "type": "number"
+    },
+    "status": {
+      "enum": [
+        "open",
+        "analyzing",
+        "action_proposed",
+        "resolved"
+      ]
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "report": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "kind",
+          "target",
+          "mode",
+          "reason",
+          "status"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "automatic",
+              "operator"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object"
+          },
+          "status": {
+            "enum": [
+              "proposed",
+              "approved",
+              "rejected",
+              "done"
+            ]
+          }
+        }
+      }
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "window_start": {
+      "type": "string",
+      "format": "date-time",
+      "description": "first window used by the detection"
+    },
+    "window_end": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "baseline_mean": {
+      "type": "number"
+    },
+    "baseline_sigma": {
+      "type": "number"
+    },
+    "detection_method": {
+      "enum": [
+        "zscore",
+        "low_volume"
+      ]
+    },
+    "kpi": {
+      "type": "object",
+      "description": "zscore: the KPI window; low_volume: {errors, calls, windows}"
+    },
+    "llm_model": {
+      "type": "string"
+    },
+    "offline_report": {
+      "type": "boolean"
+    },
+    "analysis_attempts": {
+      "type": "integer"
+    },
+    "analysis_error": {
+      "type": "string"
+    }
   }
 }

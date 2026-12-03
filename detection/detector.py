@@ -25,6 +25,29 @@ HISTORY_WINDOWS = 120  # 1 h of baseline
 MIN_SAMPLES = 20  # 10 min warm-up per service
 MAX_WINDOW_AGE_S = 120  # ignore a service whose newest window is older than this
 
+# Not backend services: the traffic generator (its errors are mostly calls to services that
+# minimal mode does not start) and browser spans (flushed in bursts).
+EXCLUDED_SERVICES = frozenset({"load-generator", "frontend-web"})
+
+
+@dataclass(frozen=True)
+class LowVolumeRule:
+    """Error rule for services with too few calls per window for a z-score.
+
+    Over the last `windows` windows (the newest one included, and it must contain an
+    error): at least `min_errors` errors, an error ratio of at least `min_ratio`, and at
+    least `min_increase` above the service's historical error ratio.
+    """
+
+    windows: int = 5
+    min_errors: float = 3
+    min_ratio: float = 0.5
+    min_increase: float = 0.3
+    min_history_calls: float = 10
+
+
+LOW_VOLUME = LowVolumeRule()
+
 
 @dataclass(frozen=True)
 class MetricRule:
@@ -62,6 +85,7 @@ class Anomaly:
     window_start: datetime
     window_end: datetime
     kpi: dict[str, Any]
+    method: str = "zscore"
 
     def to_incident(self) -> dict[str, Any]:
         return {
@@ -74,6 +98,7 @@ class Anomaly:
             "window_start": self.window_start,
             "window_end": self.window_end,
             "kpi": self.kpi,
+            "detection_method": self.method,
             "status": "open",
         }
 
@@ -131,6 +156,7 @@ def evaluate(
     threshold: float = DEFAULT_THRESHOLD,
     min_samples: int = MIN_SAMPLES,
     rules: dict[str, MetricRule] = RULES,
+    low_volume: LowVolumeRule | None = LOW_VOLUME,
 ) -> list[Anomaly]:
     """Score the newest window of `series` (oldest first) against the windows before it."""
     windows = fill_gaps(series)
@@ -139,6 +165,11 @@ def evaluate(
     current, history = windows[-1], windows[:-1][-HISTORY_WINDOWS:]
     calls = _num(current.get("calls")) or 0.0
     anomalies: list[Anomaly] = []
+    error_rule = rules.get("error_rate")
+    if low_volume and error_rule and calls < error_rule.min_calls:
+        hit = _low_volume_errors(service, windows, low_volume, error_rule, min_samples)
+        if hit:
+            anomalies.append(hit)
     for metric, rule in rules.items():
         value = _num(current.get(metric))
         if value is None or calls < rule.min_calls:
@@ -169,6 +200,45 @@ def evaluate(
     return anomalies
 
 
+def _low_volume_errors(
+    service: str,
+    windows: list[dict[str, Any]],
+    rule: LowVolumeRule,
+    error_rule: MetricRule,
+    min_samples: int,
+) -> Anomaly | None:
+    current = windows[-1]
+    if (_num(current.get("errors")) or 0) <= 0:
+        return None  # only fire while errors are still happening
+    recent = windows[-rule.windows:]
+    history = windows[:-rule.windows][-HISTORY_WINDOWS:]
+    if len(history) < min_samples:
+        return None
+    errors = sum(_num(w.get("errors")) or 0 for w in recent)
+    calls = sum(_num(w.get("calls")) or 0 for w in recent)
+    hist_errors = sum(_num(w.get("errors")) or 0 for w in history)
+    hist_calls = sum(_num(w.get("calls")) or 0 for w in history)
+    if calls <= 0 or hist_calls < rule.min_history_calls:
+        return None
+    ratio, hist_ratio = errors / calls, hist_errors / hist_calls
+    if errors < rule.min_errors or ratio < rule.min_ratio or ratio - hist_ratio < rule.min_increase:
+        return None
+    past = [_num(w.get("error_rate")) or 0.0 for w in history if (_num(w.get("calls")) or 0) > 0]
+    sigma = baseline(past, min_sigma=error_rule.min_sigma)[1] if len(past) >= 2 else 1.0
+    return Anomaly(
+        service=service,
+        metric="error_rate",
+        value=ratio,
+        zscore=(ratio - hist_ratio) / sigma,
+        mean=hist_ratio,
+        sigma=sigma,
+        window_start=_ts(recent[0]["window_start"]),
+        window_end=_ts(current.get("window_end") or current["window_start"]),
+        kpi={"errors": errors, "calls": calls, "windows": len(recent)},
+        method="low_volume",
+    )
+
+
 class Detector:
     def __init__(self) -> None:
         self.last_scored: dict[str, datetime] = {}
@@ -177,6 +247,8 @@ class Detector:
         now = now or datetime.now(UTC)
         raised = 0
         for service in redis_store.list_services():
+            if service in EXCLUDED_SERVICES:
+                continue
             series = redis_store.get_kpi_series(service, HISTORY_WINDOWS + 1)
             if not series:
                 continue
@@ -194,9 +266,9 @@ class Detector:
                     continue
                 incident_id = mongodb.insert_incident(anomaly.to_incident())
                 log.warning(
-                    "incident %s: %s %s=%.4g (mean %.4g, z=%.2f)",
+                    "incident %s: %s %s=%.4g (mean %.4g, z=%.2f, %s)",
                     incident_id, service, anomaly.metric, anomaly.value, anomaly.mean,
-                    anomaly.zscore,
+                    anomaly.zscore, anomaly.method,
                 )
                 raised += 1
         return raised

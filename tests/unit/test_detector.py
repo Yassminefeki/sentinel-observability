@@ -118,3 +118,64 @@ def test_run_once_skips_stale_series(monkeypatch):
     monkeypatch.setattr(detector, "mongodb", FakeMongo())
     late = T0 + timedelta(hours=1)
     assert detector.Detector().run_once(late) == 0
+
+
+# ------------------------------------------------------------- low-volume rule
+def low_traffic(n=40, calls=(2, 0, 3, 1, 0)):
+    """Payment-like service: 0-3 calls per window, no errors."""
+    return [kpi(i, calls=calls[i % len(calls)], p95=50) for i in range(n)]
+
+
+def failing(i, calls):
+    return kpi(i, calls=calls, error_rate=1.0, p95=50)
+
+
+def test_low_volume_failure_is_detected():
+    series = low_traffic() + [failing(40, 2), failing(41, 1), failing(42, 2)]
+    anomalies = evaluate("payment", series)
+    assert [a.metric for a in anomalies] == ["error_rate"]
+    a = anomalies[0]
+    # last 5 windows: one healthy call before the failure, then 5 failed calls
+    assert a.method == "low_volume" and a.value == 5 / 6 and a.mean == 0.0
+    assert a.to_incident()["detection_method"] == "low_volume"
+    assert a.kpi == {"errors": 5.0, "calls": 6.0, "windows": 5}
+
+
+def test_single_low_volume_error_is_ignored():
+    series = low_traffic() + [kpi(40, calls=0), failing(41, 1)]
+    assert evaluate("payment", series) == []
+
+
+def test_low_volume_rule_needs_an_error_in_the_newest_window():
+    series = low_traffic() + [failing(40, 2), failing(41, 2), kpi(42, calls=2)]
+    assert evaluate("payment", series) == []
+
+
+def test_low_volume_rule_ignores_a_service_that_always_fails_often():
+    noisy = [kpi(i, calls=2, error_rate=0.8, p95=50) for i in range(40)]
+    series = noisy + [failing(40, 2), failing(41, 2), failing(42, 2)]
+    # 100 % now vs 80 % before: under the 0.3 minimum increase
+    assert evaluate("payment", series) == []
+
+
+def test_low_volume_rule_needs_warm_up():
+    series = low_traffic(10) + [failing(10, 2), failing(11, 2), failing(12, 2)]
+    assert evaluate("payment", series) == []
+
+
+def test_busy_service_still_uses_the_zscore_rule():
+    series = baseline_series() + [kpi(40, calls=60, error_rate=0.4)]
+    assert [a.method for a in evaluate("cart", series)] == ["zscore"]
+
+
+def test_excluded_services_are_not_scored(monkeypatch):
+    class Excluded(FakeRedis):
+        def list_services(self):
+            return ["load-generator", "frontend-web"]
+
+    series = baseline_series() + [kpi(40, error_rate=0.9)]
+    fake_mongo = FakeMongo()
+    monkeypatch.setattr(detector, "redis_store", Excluded(series))
+    monkeypatch.setattr(detector, "mongodb", fake_mongo)
+    now = T0 + timedelta(seconds=30 * 41 + 20)
+    assert detector.Detector().run_once(now) == 0 and fake_mongo.inserted == []
