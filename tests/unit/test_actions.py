@@ -194,3 +194,13 @@ def test_two_analyzers_never_run_the_same_action_twice(db, flag_file):
     assert sum(counts.values()) == 6  # every action executed exactly once overall
     assert len(actions.recent_notifications(redis, 50)) == 6  # no duplicate side effect
     assert all(a["status"] == "done" for a in mongodb.get_incident(inc)["actions"])
+
+
+def test_notification_text_is_rounded():
+    assert actions.format_value("p95_ms", 49.33333333333332) == "49 ms"
+    assert actions.format_value("error_rate", 0.75) == "75%"
+    assert actions.format_value("request_rate", 1.2345) == "1.23/s"
+    assert actions.format_value("other", 2149.9999999999773) == "2150"
+    assert actions.format_value("p95_ms", None) == "None"
+    notify = propose_actions({"service": "cart", "metric": "p95_ms", "value": 49.333333})[0]
+    assert notify.reason == "p95_ms anomaly (49 ms)"

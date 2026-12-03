@@ -27,6 +27,19 @@ NOTIFICATIONS_MAX = 200
 NOTIFICATIONS_TTL_S = 24 * 3600  # Redis runs with noeviction: every app key needs a TTL
 
 
+def format_value(metric: str, value: Any) -> str:
+    """Readable metric value for notifications: 50%, 412 ms, 1.23/s."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return str(value)
+    if metric == "error_rate":
+        return f"{value:.0%}"
+    if metric.endswith("_ms"):
+        return f"{value:.0f} ms"
+    if metric == "request_rate":
+        return f"{value:.2f}/s"
+    return f"{value:.4g}"
+
+
 class ApprovalMode(StrEnum):
     AUTOMATIC = "automatic"
     OPERATOR = "operator"
@@ -66,9 +79,9 @@ def propose_actions(
     """Rule-based proposals from the incident metric and the demo flags currently on."""
     service = incident.get("service", "unknown")
     metric = incident.get("metric", "")
-    value = incident.get("value")
+    shown = format_value(metric, incident.get("value"))
     proposals = [
-        Action("notify", service, ApprovalMode.AUTOMATIC, f"{metric} anomaly ({value})"),
+        Action("notify", service, ApprovalMode.AUTOMATIC, f"{metric} anomaly ({shown})"),
         Action("annotate", service, ApprovalMode.AUTOMATIC, "attach the analysis report"),
     ]
     if active_flags:

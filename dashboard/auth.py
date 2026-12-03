@@ -107,6 +107,26 @@ def resolve(state: AuthState, store: IncidentStore, incident_id: str) -> bool:
     return store.update_incident(incident_id, {"status": "resolved"}, actor=actor)
 
 
+# "analyzing" is left out: the analyzer owns that incident and would set it back to
+# action_proposed when it finishes.
+BULK_RESOLVABLE = ("open", "action_proposed")
+
+
+def resolvable(incidents: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [inc for inc in incidents if inc.get("status") in BULK_RESOLVABLE and inc.get("id")]
+
+
+def resolve_all(state: AuthState, store: IncidentStore, incidents: list[dict[str, Any]]) -> int:
+    """Resolve every open / action_proposed incident in `incidents`, one audited update each
+    (actor = the operator). Used to start a demo from a clean page. Returns how many."""
+    actor = require_operator(state)
+    done = 0
+    for inc in resolvable(incidents):
+        if store.update_incident(inc["id"], {"status": "resolved"}, actor=actor):
+            done += 1
+    return done
+
+
 def can_decide(state: AuthState, action: dict[str, Any]) -> bool:
     """Whether the page should show Approve / Reject for this action."""
     return (

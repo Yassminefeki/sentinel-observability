@@ -135,3 +135,37 @@ def test_resolve_is_audited_with_the_operator(db):
     auth.resolve(operator("Nour"), mongodb, inc)
     assert mongodb.get_incident(inc)["status"] == "resolved"
     assert mongodb.list_audit(5, target=inc)[0]["actor"] == "operator:Nour"
+
+
+# ------------------------------------------------------------------ resolve all
+def test_viewer_cannot_resolve_all():
+    store = FakeStore()
+    with pytest.raises(PermissionError):
+        auth.resolve_all(auth.AuthState(), store, [{"id": "i1", "status": "open"}])
+    assert store.calls == []
+
+
+def test_resolve_all_skips_analyzing_and_resolved():
+    store = FakeStore()
+    rows = [
+        {"id": "i1", "status": "open"},
+        {"id": "i2", "status": "action_proposed"},
+        {"id": "i3", "status": "analyzing"},  # the analyzer owns it
+        {"id": "i4", "status": "resolved"},
+        {"status": "open"},  # no id: cannot be addressed
+    ]
+    assert auth.resolve_all(operator(), store, rows) == 2
+    assert store.calls == [
+        ("update", "i1", {"status": "resolved"}, "operator:Yesmine"),
+        ("update", "i2", {"status": "resolved"}, "operator:Yesmine"),
+    ]
+
+
+def test_resolve_all_audits_each_incident(db):
+    ids = [mongodb.insert_incident({"service": s, "metric": "p95_ms"}) for s in ("a", "b")]
+    rows = mongodb.list_incidents(10)
+    assert auth.resolve_all(operator("Nour"), mongodb, rows) == 2
+    assert {mongodb.get_incident(i)["status"] for i in ids} == {"resolved"}
+    events = mongodb.list_audit(10)
+    assert {e["target"] for e in events} == set(ids)
+    assert {e["actor"] for e in events} == {"operator:Nour"}

@@ -198,11 +198,12 @@ def page_services() -> None:
         + (f"; red dashed lines = {len(markers)} incident(s)" if not markers.empty else "")
     )
     c1, c2, c3 = st.columns(3)
-    c1.altair_chart(_chart(df, ["request_rate"], "Requests/s", markers),
+    c1.altair_chart(_chart(df, ["request_rate"], "Requests/s", markers, fmt=",.2~f"),
                     width="stretch")
     c2.altair_chart(_chart(df, ["error_rate"], "Error rate", markers, fmt=".0%"),
                     width="stretch")
-    c3.altair_chart(_chart(df, ["p50_ms", "p95_ms", "p99_ms"], "Latency (ms)", markers),
+    c3.altair_chart(_chart(df, ["p50_ms", "p95_ms", "p99_ms"], "Latency (ms)", markers,
+                           fmt=",.0f"),
                     width="stretch")
     if service_incidents:
         with st.expander(f"Incidents of {service} ({len(service_incidents)})"):
@@ -285,6 +286,8 @@ def page_incidents() -> None:
         "Status", ["all", "open", "analyzing", "action_proposed", "resolved"], index=0,
         key="incident-status",
     )
+    if AUTH.is_operator:
+        _resolve_all_control()
     rows = safe(incidents, None if status == "all" else status, default=[]) or []
     if not rows:
         st.info("No incidents.")
@@ -319,6 +322,34 @@ def page_incidents() -> None:
                     st.markdown("\n".join(f"- {view.audit_line(e)}" for e in reversed(events)))
                 else:
                     st.caption("No audit event for this incident.")
+
+
+def _unresolved() -> list[dict]:
+    # Read fresh (not cached) and beyond the 100 shown, so nothing is missed.
+    return [
+        inc
+        for status in auth.BULK_RESOLVABLE
+        for inc in mongodb.list_incidents(1000, status=status)
+    ]
+
+
+def _resolve_all_control() -> None:
+    with st.popover("Resolve all…", help="Start the demo from an empty page."):
+        pending = safe(_unresolved, default=[]) or []
+        targets = auth.resolvable(pending)
+        if not targets:
+            st.caption("Nothing to resolve.")
+            return
+        st.write(
+            f"Mark **{len(targets)}** open or action-proposed incident(s) as resolved. Each one "
+            f"is recorded in the audit trail as {AUTH.actor}; incidents being analyzed are "
+            "left alone."
+        )
+        if st.button(f"Resolve {len(targets)} incident(s)", type="primary"):
+            done = auth.resolve_all(AUTH, mongodb, targets)
+            incidents.clear()
+            st.toast(f"Resolved {done} incident(s)")
+            st.rerun()
 
 
 def _decide(inc: dict, act: dict, decision: str) -> None:

@@ -24,8 +24,11 @@ system (3 Dec 2026), so the waits are predictable.
 - [ ] Browser tabs, in this order: dashboard `http://<YESMINE_TS_IP>:8501` (Overview),
       demo shop `http://localhost:8080`, flags `http://localhost:8080/feature/`,
       Jaeger `http://localhost:8080/jaeger/ui`.
-- [ ] Dashboard: sign in as operator in the sidebar, then **Mark resolved** any old open
-      incident so the Incidents page starts clean.
+- [ ] Dashboard: sign in as operator in the sidebar, then *Incidents* → **Resolve all…** so
+      the page starts clean (each closure is audited; incidents being analyzed are left).
+- [ ] Do not build images or run heavy jobs on Yesmine's PC during the demo: CPU contention
+      there raises real latency incidents (seen on 3 Dec: 11 p95 incidents while test
+      containers were building).
 - [ ] Dashboard: switch on **Live (refresh every 10 s)** in the sidebar, so incidents and
       action results appear without clicking.
 - [ ] Backup video open in another window (see "If something goes wrong").
@@ -84,4 +87,4 @@ one click, and every step recorded."
 
 ## After the demo
 
-Flags tab: every flag `off`. Dashboard: **Mark resolved** the demo incidents.
+Flags tab: every flag `off`. Dashboard: **Resolve all…** for the demo incidents.
