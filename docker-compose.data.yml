@@ -14,13 +14,17 @@ x-consumer: &consumer
   mem_limit: 256m
   logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
 
+# Consumers use the least-privilege *_INGEST_* users when they are set in .env (username AND
+# password, docs/security.md), and the admin accounts otherwise.
 x-consumer-env: &consumer-env
   KAFKA_BOOTSTRAP_SERVERS: kafka:29092
-  MONGODB_URI: mongodb://${MONGO_ROOT_USERNAME:-root}:${MONGO_ROOT_PASSWORD}@mongodb:27017/?authSource=admin
-  REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+  MONGODB_URI: mongodb://${MONGO_INGEST_USERNAME:-${MONGO_ROOT_USERNAME:-root}}:${MONGO_INGEST_PASSWORD:-${MONGO_ROOT_PASSWORD}}@mongodb:27017/?authSource=admin
+  REDIS_URL: redis://${REDIS_INGEST_USERNAME:-}:${REDIS_INGEST_PASSWORD:-${REDIS_PASSWORD}}@redis:6379/0
   NEO4J_URI: bolt://neo4j:7687
   NEO4J_USER: neo4j
   ELASTICSEARCH_URL: http://elasticsearch:9200
+  ELASTICSEARCH_USERNAME: ${ES_INGEST_USERNAME:-}
+  ELASTICSEARCH_PASSWORD: ${ES_INGEST_PASSWORD:-}
 
 services:
   kafka-volume-init:   # the named volume is created root-owned; Kafka runs as appuser
@@ -105,11 +109,17 @@ services:
   redis:
     restart: unless-stopped
     image: redis:7
-    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}",
-              "--maxmemory", "256mb", "--maxmemory-policy", "noeviction", "--appendonly", "yes"]
-    environment: {REDISCLI_AUTH: "${REDIS_PASSWORD}"}   # lets the healthcheck authenticate
+    # infra/redis/start.sh adds the least-privilege ACL users when they are set in .env
+    command: ["sh", "/start.sh"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      REDISCLI_AUTH: ${REDIS_PASSWORD}   # lets the healthcheck authenticate
+      REDIS_INGEST_USERNAME: ${REDIS_INGEST_USERNAME:-}
+      REDIS_INGEST_PASSWORD: ${REDIS_INGEST_PASSWORD:-}
+      REDIS_APP_USERNAME: ${REDIS_APP_USERNAME:-}
+      REDIS_APP_PASSWORD: ${REDIS_APP_PASSWORD:-}
     ports: ["${BIND_IP}:6379:6379"]
-    volumes: [redis-data:/data]
+    volumes: [redis-data:/data, ./infra/redis/start.sh:/start.sh:ro]
     mem_limit: 384m
     healthcheck:
       test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
@@ -141,13 +151,15 @@ services:
     environment:
       discovery.type: single-node
       ES_JAVA_OPTS: "-Xms1g -Xmx1g"
-      xpack.security.enabled: "false"   # week 1 only; reachable only through Tailscale
+      # off until access control is switched on (ES_SECURITY_ENABLED=true, docs/security.md)
+      xpack.security.enabled: ${ES_SECURITY_ENABLED:-false}
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:-unused-while-security-is-off}
       cluster.routing.allocation.disk.threshold_enabled: "false"   # laptop disks are often > 90 % full
     ports: ["${BIND_IP}:9200:9200"]
     volumes: [elasticsearch-data:/usr/share/elasticsearch/data]
     mem_limit: 2g
     healthcheck:
-      test: ["CMD-SHELL", "curl -fs 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s' >/dev/null"]
+      test: ["CMD-SHELL", "curl -fs -u \"elastic:$${ELASTIC_PASSWORD}\" 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s' >/dev/null"]
       interval: 15s
       timeout: 10s
       retries: 20
@@ -158,9 +170,45 @@ services:
     profiles: ["kibana"]
     depends_on:
       elasticsearch: {condition: service_healthy}
-    environment: {ELASTICSEARCH_HOSTS: "http://elasticsearch:9200"}
+    environment:
+      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+      ELASTICSEARCH_USERNAME: kibana_system   # used only when security is on
+      ELASTICSEARCH_PASSWORD: ${KIBANA_SYSTEM_PASSWORD:-unused}
     ports: ["${BIND_IP}:5601:5601"]
     mem_limit: 1g
+
+  db-users:   # least-privilege MongoDB / Elasticsearch users; does nothing until set in .env
+    <<: *consumer
+    restart: "no"
+    command: ["python", "-m", "storage.access_control"]
+    environment:
+      MONGODB_ADMIN_URI: mongodb://${MONGO_ROOT_USERNAME:-root}:${MONGO_ROOT_PASSWORD}@mongodb:27017/?authSource=admin
+      ELASTICSEARCH_URL: http://elasticsearch:9200
+    depends_on:
+      mongodb: {condition: service_healthy}
+      elasticsearch: {condition: service_healthy}
+
+  bench-api:   # E1-E5 benchmark API (docs/benchmarks.md); only with --profile bench
+    <<: *consumer
+    profiles: ["bench"]
+    command: ["uvicorn", "benchmarks.bench_api:app", "--host", "0.0.0.0", "--port", "8090",
+              "--log-level", "warning"]
+    environment:   # admin accounts: it creates and drops its own bench_* data
+      MONGODB_URI: mongodb://${MONGO_ROOT_USERNAME:-root}:${MONGO_ROOT_PASSWORD}@mongodb:27017/?authSource=admin
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_USER: neo4j
+      ELASTICSEARCH_URL: http://elasticsearch:9200
+      ELASTICSEARCH_USERNAME: elastic
+      ELASTICSEARCH_PASSWORD: ${ELASTIC_PASSWORD:-}
+    volumes: ["./benchmarks:/app/benchmarks:ro"]
+    ports: ["${BIND_IP}:8090:8090"]
+    mem_limit: 512m
+    depends_on:
+      mongodb: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      neo4j: {condition: service_healthy}
+      elasticsearch: {condition: service_healthy}
 
   metrics-consumer:   # otel.metrics -> MongoDB (30 s windows, KPIs) + Redis
     <<: *consumer
@@ -168,6 +216,7 @@ services:
     environment: *consumer-env
     depends_on:
       kafka-init: {condition: service_completed_successfully}
+      db-users: {condition: service_completed_successfully}
       mongodb: {condition: service_healthy}
       redis: {condition: service_healthy}
 
@@ -177,6 +226,7 @@ services:
     environment: *consumer-env
     depends_on:
       kafka-init: {condition: service_completed_successfully}
+      db-users: {condition: service_completed_successfully}
       mongodb: {condition: service_healthy}
       redis: {condition: service_healthy}
       neo4j: {condition: service_healthy}
@@ -187,6 +237,7 @@ services:
     environment: *consumer-env
     depends_on:
       kafka-init: {condition: service_completed_successfully}
+      db-users: {condition: service_completed_successfully}
       redis: {condition: service_healthy}
       elasticsearch: {condition: service_healthy}
 

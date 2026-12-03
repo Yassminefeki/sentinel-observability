@@ -161,3 +161,24 @@ def get_neighbours(service: str) -> dict:
         service=service,
     )
     return {"callers": callers, "callees": callees}
+
+
+def get_silent_services(silence_minutes: int = 3, lookback_minutes: int = 60) -> list[dict]:
+    """Services seen in the last `lookback_minutes` but silent for `silence_minutes` or more.
+
+    `active_callers` lists callers still sending spans: a silent service whose callers are
+    active is probably down (its callers keep trying), not just idle.
+    """
+    return _run(
+        """MATCH (s:Service)
+           WHERE s.last_seen < datetime() - duration({minutes: $silence})
+             AND s.last_seen >= datetime() - duration({minutes: $lookback})
+           OPTIONAL MATCH (c:Service)-[:CALLS]->(s)
+           WHERE c.last_seen >= datetime() - duration({minutes: $silence})
+           RETURN s.name AS service, toString(s.last_seen) AS last_seen,
+                  duration.inSeconds(s.last_seen, datetime()).seconds AS silent_s,
+                  collect(DISTINCT c.name) AS active_callers
+           ORDER BY size(active_callers) DESC, silent_s DESC""",
+        silence=silence_minutes,
+        lookback=lookback_minutes,
+    )

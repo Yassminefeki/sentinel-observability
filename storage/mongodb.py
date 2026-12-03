@@ -22,6 +22,8 @@ METRIC_WINDOWS = "metric_windows"
 SERVICE_KPIS = "service_kpis"
 SPANS = "spans"
 INCIDENTS = "incidents"
+EXPERIMENTS = "experiments"
+AUDIT = "audit"
 
 
 @lru_cache(maxsize=1)
@@ -45,7 +47,7 @@ def _ttl(collection, field: str, seconds: int) -> None:
 def ensure_indexes() -> None:
     d = get_db()
     metrics_days = int(os.environ.get("METRICS_RETENTION_DAYS", "7"))
-    span_hours = int(os.environ.get("SPAN_TTL_HOURS", "24"))
+    span_hours = int(os.environ.get("SPAN_TTL_HOURS", "6"))
 
     d[METRIC_WINDOWS].create_index(
         [("service", ASCENDING), ("metric", ASCENDING), ("window_start", ASCENDING)],
@@ -84,6 +86,10 @@ def ensure_indexes() -> None:
     d[INCIDENTS].create_index(
         [("service", ASCENDING), ("created_at", DESCENDING)], name="service_time"
     )
+    d[EXPERIMENTS].create_index([("start", DESCENDING)], name="start")
+    d[AUDIT].create_index([("time", DESCENDING)], name="time")
+    d[AUDIT].create_index([("target", ASCENDING), ("time", DESCENDING)], name="target_time")
+    _ttl(d[AUDIT], "time", int(os.environ.get("AUDIT_RETENTION_DAYS", "30")) * 86400)
 
 
 # ------------------------------------------------------------------ writes
@@ -254,18 +260,87 @@ def get_incident(incident_id: str) -> dict[str, Any] | None:
     return _out(get_db()[INCIDENTS].find_one({"_id": ObjectId(incident_id)}))
 
 
-def claim_open_incident() -> dict[str, Any] | None:
-    """Atomically move the oldest `open` incident to `analyzing` and return it (None if none)."""
+def claim_open_incident(stale_after_s: int = 300) -> dict[str, Any] | None:
+    """Atomically move the oldest claimable incident to `analyzing` and return it (None if none).
+
+    Claimable: `open`, or `analyzing` without any update for `stale_after_s` seconds (its
+    analyzer died between claiming and saving the result).
+    """
+    now = _now()
     doc = get_db()[INCIDENTS].find_one_and_update(
-        {"status": "open"},
-        {"$set": {"status": "analyzing", "updated_at": _now()}},
+        {
+            "$or": [
+                {"status": "open"},
+                {
+                    "status": "analyzing",
+                    "updated_at": {"$lt": now - timedelta(seconds=stale_after_s)},
+                },
+            ]
+        },
+        {"$set": {"status": "analyzing", "updated_at": now}},
         sort=[("created_at", ASCENDING)],
         return_document=ReturnDocument.AFTER,
     )
     return _out(doc)
 
 
-def update_incident(incident_id: str, fields: dict[str, Any]) -> bool:
+def update_incident(incident_id: str, fields: dict[str, Any], actor: str = "system") -> bool:
+    """Set `fields` on an incident; every change is recorded in the `audit` collection."""
     fields = {**fields, "updated_at": _now()}
     res = get_db()[INCIDENTS].update_one({"_id": ObjectId(incident_id)}, {"$set": fields})
+    if res.matched_count == 1:
+        audit_event(
+            actor,
+            "incident.update",
+            incident_id,
+            {k: v for k, v in fields.items() if k in ("status", "actions")}
+            | {"fields": sorted(k for k in fields if k != "updated_at")},
+        )
     return res.matched_count == 1
+
+
+# ------------------------------------------------------------------- audit
+def audit_event(
+    actor: str, action: str, target: str, details: dict[str, Any] | None = None
+) -> None:
+    """Append-only audit trail (who did what to which object). Never raises."""
+    try:
+        get_db()[AUDIT].insert_one(
+            {
+                "time": _now(),
+                "actor": actor,
+                "action": action,
+                "target": target,
+                "details": details or {},
+            }
+        )
+    except Exception:  # auditing must never break the caller
+        pass
+
+
+def list_audit(limit: int = 100, target: str | None = None) -> list[dict[str, Any]]:
+    q = {"target": target} if target else {}
+    return [_out(d) for d in get_db()[AUDIT].find(q).sort("time", DESCENDING).limit(limit)]
+
+
+# ------------------------------------------------------------- experiments
+# One document per fault-injection run (experiments/scenarios.py): ground truth for the
+# evaluation of the detector (experiments/evaluation.py).
+def insert_experiment(doc: dict[str, Any]) -> str:
+    return str(get_db()[EXPERIMENTS].insert_one({**doc, "created_at": _now()}).inserted_id)
+
+
+def update_experiment(experiment_id: str, fields: dict[str, Any]) -> None:
+    get_db()[EXPERIMENTS].update_one({"_id": ObjectId(experiment_id)}, {"$set": fields})
+
+
+def list_experiments(since: datetime | None = None, until: datetime | None = None) -> list[dict]:
+    q: dict[str, Any] = {}
+    if since or until:
+        q["start"] = {k: v for k, v in (("$gte", since), ("$lt", until)) if v}
+    return [_out(d) for d in get_db()[EXPERIMENTS].find(q).sort("start", ASCENDING)]
+
+
+def incidents_between(since: datetime, until: datetime) -> list[dict[str, Any]]:
+    q = {"created_at": {"$gte": since, "$lt": until}}
+    return [_out(d) for d in get_db()[INCIDENTS].find(q).sort("created_at", ASCENDING)]
