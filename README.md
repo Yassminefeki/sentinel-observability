@@ -19,8 +19,10 @@ Two PCs linked by **Tailscale**:
 | Data node | Nour's PC | Kafka, MongoDB, Redis, Neo4j, Elasticsearch, Kibana (on demand), 3 consumers — `docker-compose.data.yml` |
 | App node | Yesmine's PC | OpenTelemetry Demo (cloned separately), collector extras, detector, analyzer, dashboard, k6 — `docker-compose.app.yml` |
 
-Details: [docs/architecture.md](docs/architecture.md), [docs/data-model.md](docs/data-model.md),
-[docs/telemetry-formats.md](docs/telemetry-formats.md), [ADR 0001](docs/adr/0001-polyglot-persistence.md).
+Details: [architecture](docs/architecture.md), [data model](docs/data-model.md),
+[telemetry formats](docs/telemetry-formats.md), [ADR 0001](docs/adr/0001-polyglot-persistence.md),
+[data node deployment](docs/deployment.md), [access control](docs/security.md),
+[fault injection and detection quality](docs/experiments.md), [benchmarks E1–E6](docs/benchmarks.md).
 
 ## Prerequisites
 - Docker Engine with Docker Compose v2
@@ -79,10 +81,12 @@ storage/           MongoDB, Redis, Neo4j, Elasticsearch access + schemas/
 detection/         z-score detector and statistical methods
 analysis/          evidence builder, LLM client, incident analyzer, action engine
 dashboard/         Streamlit app
-experiments/       scenarios and evaluation
-benchmarks/        k6 scripts and results
+experiments/       flagd fault scenarios, detection-quality evaluation
+benchmarks/        benchmark API, k6 scripts, pipeline monitor, report
 tests/             unit and integration tests
-docs/              architecture, data model, telemetry formats, ADRs
+docs/              architecture, data model, deployment, security, experiments, benchmarks, ADRs
+infra/             Tailscale access rules, Redis start-up (ACL users)
+scripts/           host preparation, health checks, synthetic telemetry
 ```
 
 ## Branching rules

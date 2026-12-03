@@ -1,0 +1,146 @@
+import json
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from experiments import evaluation, scenarios
+
+T0 = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
+
+FLAGS = {
+    "$schema": "https://flagd.dev/schema/v0/flags.json",
+    "flags": {
+        "paymentFailure": {
+            "state": "ENABLED",
+            "variants": {"100%": 1, "50%": 0.5, "off": 0},
+            "defaultVariant": "off",
+        },
+        "adHighCpu": {
+            "state": "ENABLED",
+            "variants": {"on": True, "off": False},
+            "defaultVariant": "on",
+        },
+    },
+}
+
+
+@pytest.fixture
+def flag_file(tmp_path):
+    p = tmp_path / "demo.flagd.json"
+    p.write_text(json.dumps(FLAGS))
+    return scenarios.FlagFile(p)
+
+
+def test_every_scenario_is_well_formed():
+    names = [s.name for s in scenarios.SCENARIOS]
+    assert len(names) == len(set(names))
+    for s in scenarios.SCENARIOS:
+        if s.flag:
+            assert s.variant and s.target_service and s.expected_metrics
+
+
+def test_set_variant_keeps_inode_and_returns_previous(flag_file):
+    inode = flag_file.path.stat().st_ino
+    assert flag_file.set_variant("paymentFailure", "50%") == "off"
+    assert flag_file.get_variant("paymentFailure") == "50%"
+    assert flag_file.path.stat().st_ino == inode  # flagd's watcher keeps working
+    with pytest.raises(KeyError):
+        flag_file.set_variant("paymentFailure", "75%")
+    with pytest.raises(KeyError):
+        flag_file.set_variant("noSuchFlag", "on")
+
+
+def test_reset_all(flag_file):
+    assert flag_file.reset_all() == ["adHighCpu"]
+    assert flag_file.get_variant("adHighCpu") == "off"
+
+
+class FakeStore:
+    def __init__(self):
+        self.docs = {}
+
+    def insert_experiment(self, doc):
+        self.docs["1"] = doc
+        return "1"
+
+    def update_experiment(self, exp_id, fields):
+        self.docs[exp_id].update(fields)
+
+
+def test_run_switches_flag_records_and_restores(flag_file, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(
+        scenarios,
+        "_countdown",
+        lambda s: seen.setdefault("during", flag_file.get_variant("paymentFailure")),
+    )
+    store = FakeStore()
+    doc = scenarios.run(scenarios.get("payment-failure"), flag_file, duration_s=1, store=store)
+    assert seen["during"] == "50%"
+    assert flag_file.get_variant("paymentFailure") == "off"  # restored
+    assert doc["status"] == "done" and store.docs["1"]["status"] == "done"
+    assert store.docs["1"]["end"] >= store.docs["1"]["start"]
+
+
+def test_run_restores_on_interrupt(flag_file, monkeypatch):
+    def boom(_s):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(scenarios, "_countdown", boom)
+    store = FakeStore()
+    with pytest.raises(KeyboardInterrupt):
+        scenarios.run(scenarios.get("payment-failure"), flag_file, store=store)
+    assert flag_file.get_variant("paymentFailure") == "off"
+    assert store.docs["1"]["status"] == "interrupted"
+
+
+def _exp(name, target, start_min, dur_min=5, also=()):
+    return {
+        "scenario": name,
+        "flag": "f",
+        "target_service": target,
+        "also_affected": list(also),
+        "expected_metrics": ["error_rate"],
+        "start": T0 + timedelta(minutes=start_min),
+        "end": T0 + timedelta(minutes=start_min + dur_min),
+    }
+
+
+def _inc(service, minute, metric="error_rate"):
+    return {
+        "service": service,
+        "metric": metric,
+        "value": 0.5,
+        "zscore": 9,
+        "created_at": T0 + timedelta(minutes=minute),
+    }
+
+
+def test_evaluation_counts_and_delays():
+    experiments = [
+        _exp("payment-failure", "payment", 0, also=("checkout",)),
+        _exp("ad-failure", "ad", 20),
+        {"scenario": "baseline", "flag": None, "start": T0 + timedelta(minutes=40)},
+    ]
+    incidents = [
+        _inc("checkout", 1.5),  # victim detected first
+        _inc("payment", 2),  # target, expected metric
+        _inc("payment", 6),  # inside grace (end at 5 min + 2 min)
+        _inc("cart", 3),  # unrelated service during a fault: ignored
+        _inc("frontend", 45, "p95_ms"),  # false positive during the baseline
+    ]
+    r = evaluation.evaluate(experiments, incidents, T0, T0 + timedelta(hours=1), grace_s=120)
+    pay, ad = r.experiments
+    assert pay.detected and pay.first_service == "checkout" and not pay.exact_target
+    assert pay.time_to_detect_s == 90 and pay.expected_metric_hit and pay.matching_incidents == 3
+    assert not ad.detected
+    assert (r.true_positives, r.false_positives, r.detected, r.false_negatives) == (3, 1, 1, 1)
+    assert r.precision == pytest.approx(0.75) and r.recall == pytest.approx(0.5)
+    md = evaluation.to_markdown(r)
+    assert "| ad-failure | ad | **no** |" in md and "recall 50%" in md
+
+
+def test_evaluation_writes_outputs(tmp_path):
+    r = evaluation.evaluate([_exp("x", "a", 0)], [_inc("a", 1)], T0, T0 + timedelta(hours=1))
+    paths = evaluation.write_outputs(r, tmp_path)
+    assert all(p.exists() for p in paths)
