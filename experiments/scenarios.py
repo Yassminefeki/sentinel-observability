@@ -36,11 +36,6 @@ DEFAULT_FLAGD_FILE = "/flagd/demo.flagd.json"
 @dataclass(frozen=True)
 class Scenario:
     name: str
-    flag: str
-    variant: str
-    culprit: str  # service where the fault is injected (expected root cause)
-    expected_services: tuple[str, ...]  # services on which an incident counts as a detection
-    keywords: tuple[str, ...]  # words an accurate root-cause analysis should mention
     description: str
     flag: str  # flagd flag key ("" for the baseline run)
     variant: str  # variant switched on during the run

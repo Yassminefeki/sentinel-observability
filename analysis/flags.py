@@ -53,18 +53,6 @@ class FlagStore:
         related = SERVICE_FLAGS.get(service, ())
         return {k: v for k, v in self.active().items() if k in related}
 
-    def enable(self, name: str, variant: str) -> str:
-        """Set `name`'s default variant to `variant`; return the previous variant."""
-        data = self._load()
-        flag = data.get("flags", {}).get(name)
-        if flag is None or variant not in flag.get("variants", {}):
-            raise KeyError(f"unknown flag or variant: {name}={variant}")
-        previous = flag.get("defaultVariant")
-        if previous != variant:
-            flag["defaultVariant"] = variant
-            self.path.write_text(json.dumps(data, indent=2) + "\n")
-        return previous
-
     def disable(self, names: list[str]) -> dict[str, str]:
         """Set each flag's default variant to "off"; return {flag: previous variant}.
 
