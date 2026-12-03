@@ -66,6 +66,18 @@ Helpers: `insert_incident`, `list_incidents(limit, status, service)`, `get_incid
 `claim_open_incident` (atomically `open` → `analyzing`, oldest first), `update_incident`.
 Functions return the Mongo `_id` as a string field `id`. No TTL.
 
+### `experiment_runs`: fault-scenario runs (written by `experiments/scenarios.py`)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `_id` | string | `run-YYYYMMDD-HHMMSS-xxxx` |
+| `started_at`, `finished_at` | Date | |
+| `status` | string | `running`, `finished`, `interrupted`, `failed` |
+| `params` | object | `{fault_s, cooldown_s, baseline_s}` |
+| `scenarios` | list | one entry per scenario played: `name`, `flag`, `variant`, `culprit`, `expected_services`, `keywords`, `description`, `on_at`, `off_at` |
+
+Read by `experiments/evaluation.py`, which scores the incidents created during the run. No TTL.
+
 ### `spans`: one document per span
 
 | Field | Type |
@@ -94,6 +106,7 @@ Unique on `(trace_id, span_id)`. Expires after `SPAN_TTL_HOURS` (24).
 | channel `sentinel:kpi` | pub/sub | one JSON KPI document each time a window closes |
 
 | `incident:dedup:<service>:<metric>` | string | detector dedup lock (`SET NX EX`, 300 s), see `try_acquire_incident_lock` |
+| `sentinel:notifications` | list + pub/sub channel | last 200 `notify` actions as JSON (`time`, `incident_id`, `service`, `metric`, `value`, `text`); TTL 24 h, refreshed on each push |
 
 The detector can `SUBSCRIBE sentinel:kpi` to react as soon as a window closes, and read
 `get_kpi_series()` for the baseline (no MongoDB query needed for the last 2 h).
