@@ -58,6 +58,10 @@ docker compose -f docker-compose.data.yml run --rm --no-deps -v "$PWD:/app" \
   (explained + false positives); a false positive is an incident outside every fault window.
 - **Time to detect** = first matching incident − fault start (the floor is about 50 s: the
   window must close, plus 20 s grace, plus the 15 s detector poll).
+- **Root cause named**: an LLM report of a matching incident (not the offline fallback)
+  names the target service in its root-cause section. **Remediation proposed**: a matching
+  incident proposes `disable_feature_flags` for the injected flag. Both are given as a rate
+  over the detected faults.
 - The table also shows whether the first incident was on the target itself and whether the
   expected KPI fired; both are inputs for the root-cause discussion
   (`python -m analysis.graph_tools root-causes` ranks the failing services by graph position).
