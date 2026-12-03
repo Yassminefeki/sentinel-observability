@@ -77,8 +77,13 @@ def process_one(executor: actions.Executor) -> bool:
                 "actions": [executor.run(a.to_dict(), incident) for a in proposed],
             }
     mongodb.update_incident(incident_id, fields)
-    log.info("incident %s (%s/%s) -> %s", incident_id, incident.get("service"),
-             incident.get("metric"), fields.get("status"))
+    log.info(
+        "incident %s (%s/%s) -> %s",
+        incident_id,
+        incident.get("service"),
+        incident.get("metric"),
+        fields.get("status"),
+    )
     return True
 
 
@@ -105,8 +110,13 @@ def execute_approved(executor: actions.Executor, limit: int = MAX_ACTIONS_PER_CY
             status, outcome = "failed", {"result": "executor did not run the action"}
         mongodb.finish_action(incident["id"], action["id"], status, outcome.get("result"))
         executed += 1
-        log.info("action %s on %s -> %s: %s", action.get("kind"), action.get("target"),
-                 status, outcome.get("result"))
+        log.info(
+            "action %s on %s -> %s: %s",
+            action.get("kind"),
+            action.get("target"),
+            status,
+            outcome.get("result"),
+        )
     return executed
 
 
@@ -117,8 +127,10 @@ def main() -> None:
     startup_check("analyzer", ["mongodb", "redis"], log, optional=["neo4j", "elasticsearch"])
     executor = get_executor()
     if not executor.flags.available():
-        log.warning("demo flag file not found at %s: disable_feature_flags will not be "
-                    "proposed", executor.flags.path)
+        log.warning(
+            "demo flag file not found at %s: disable_feature_flags will not be proposed",
+            executor.flags.path,
+        )
     while True:
         try:
             while process_one(executor):

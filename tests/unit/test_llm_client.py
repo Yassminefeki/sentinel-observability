@@ -101,6 +101,6 @@ def test_failure_reasons():
     )
     assert llm_client.failure_reason(TimeoutError()) == "LLM call timed out"
     assert llm_client.failure_reason(ValueError("x")) == "LLM call failed (ValueError)"
-    assert FallbackProvider().generate("x").startswith(
-        "[offline fallback report - no LLM configured]"
+    assert (
+        FallbackProvider().generate("x").startswith("[offline fallback report - no LLM configured]")
     )

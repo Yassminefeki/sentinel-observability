@@ -134,30 +134,44 @@ def page_overview() -> None:
         df["window_start"] = pd.to_datetime(df["window_start"], utc=True).dt.strftime("%H:%M:%S")
         st.dataframe(
             df.style.format(
-                {"calls": "{:.0f}", "request_rate": "{:.2f}", "error_rate": "{:.1%}",
-                 "p95_ms": "{:.1f}",
-                 "p99_ms": "{:.1f}"},
+                {
+                    "calls": "{:.0f}",
+                    "request_rate": "{:.2f}",
+                    "error_rate": "{:.1%}",
+                    "p95_ms": "{:.1f}",
+                    "p99_ms": "{:.1f}",
+                },
                 na_rep="-",
-            ).map(lambda v: "color: red" if isinstance(v, float) and v > 0 else "",
-                  subset=["error_rate"]),
-            width="stretch", hide_index=True,
+            ).map(
+                lambda v: "color: red" if isinstance(v, float) and v > 0 else "",
+                subset=["error_rate"],
+            ),
+            width="stretch",
+            hide_index=True,
         )
     else:
         st.info("No KPI windows in the last 10 minutes.")
 
 
-def _chart(df: pd.DataFrame, columns: list[str], title: str, markers: pd.DataFrame,
-           fmt: str = "") -> alt.LayerChart | alt.Chart:
+def _chart(
+    df: pd.DataFrame, columns: list[str], title: str, markers: pd.DataFrame, fmt: str = ""
+) -> alt.LayerChart | alt.Chart:
     long = df.reset_index().melt("window_start", value_vars=columns, var_name="series")
     line = (
         alt.Chart(long, title=title)
         .mark_line(point=len(df) < 40)
         .encode(
-            x=alt.X("window_start:T", title="UTC", scale=alt.Scale(type="utc"),
-                    axis=alt.Axis(format="%H:%M")),
+            x=alt.X(
+                "window_start:T",
+                title="UTC",
+                scale=alt.Scale(type="utc"),
+                axis=alt.Axis(format="%H:%M"),
+            ),
             y=alt.Y("value:Q", title=None, axis=alt.Axis(format=fmt)),
-            color=alt.Color("series:N", legend=alt.Legend(orient="bottom", title=None)
-                            if len(columns) > 1 else None),
+            color=alt.Color(
+                "series:N",
+                legend=alt.Legend(orient="bottom", title=None) if len(columns) > 1 else None,
+            ),
             tooltip=["window_start:T", "series:N", alt.Tooltip("value:Q", format=fmt or ".2f")],
         )
     )
@@ -198,20 +212,22 @@ def page_services() -> None:
         + (f"; red dashed lines = {len(markers)} incident(s)" if not markers.empty else "")
     )
     c1, c2, c3 = st.columns(3)
-    c1.altair_chart(_chart(df, ["request_rate"], "Requests/s", markers, fmt=",.2~f"),
-                    width="stretch")
-    c2.altair_chart(_chart(df, ["error_rate"], "Error rate", markers, fmt=".0%"),
-                    width="stretch")
-    c3.altair_chart(_chart(df, ["p50_ms", "p95_ms", "p99_ms"], "Latency (ms)", markers,
-                           fmt=",.0f"),
-                    width="stretch")
+    c1.altair_chart(
+        _chart(df, ["request_rate"], "Requests/s", markers, fmt=",.2~f"), width="stretch"
+    )
+    c2.altair_chart(_chart(df, ["error_rate"], "Error rate", markers, fmt=".0%"), width="stretch")
+    c3.altair_chart(
+        _chart(df, ["p50_ms", "p95_ms", "p99_ms"], "Latency (ms)", markers, fmt=",.0f"),
+        width="stretch",
+    )
     if service_incidents:
         with st.expander(f"Incidents of {service} ({len(service_incidents)})"):
             for inc in view.sort_incidents(service_incidents):
                 st.markdown(view.incident_title(inc))
     with st.expander("Upstream / downstream (Neo4j)"):
-        st.write("Called by (affected if it fails):",
-                 safe(neo4j_store.get_upstream, service, default=[]))
+        st.write(
+            "Called by (affected if it fails):", safe(neo4j_store.get_upstream, service, default=[])
+        )
         st.write("Calls:", safe(neo4j_store.get_downstream, service, default=[]))
         st.write("Uses:", safe(neo4j_store.get_dependencies, service, default=[]))
 
@@ -222,8 +238,7 @@ def _dot(graph: dict) -> str:
         errors = e.get("errors") or 0
         color = "red" if errors else "gray40"
         lines.append(
-            f'"{e["caller"]}" -> "{e["callee"]}" '
-            f'[label="{e.get("calls", 0)}", color={color}];'
+            f'"{e["caller"]}" -> "{e["callee"]}" [label="{e.get("calls", 0)}", color={color}];'
         )
     for d in graph.get("dependencies", []):
         lines.append(f'"{d["dependency"]}" [shape=cylinder];')
@@ -269,15 +284,18 @@ def _actions(inc: dict) -> None:
     for act in acts:
         status = act.get("status", "proposed")
         c1, c2, c3 = st.columns([5, 2, 2], vertical_alignment="center")
-        c1.markdown(f"{view.ACTION_ICON.get(status, '•')} **{act['kind']}** "
-                    f"({act['mode']}, {status}): {act['reason']}")
+        c1.markdown(
+            f"{view.ACTION_ICON.get(status, '•')} **{act['kind']}** "
+            f"({act['mode']}, {status}): {act['reason']}"
+        )
         if act.get("decided_by"):
             c1.caption(f"Decided by {act['decided_by']}")
         if act.get("result"):
             c1.caption(f"Result: {act['result']}")
         if auth.can_decide(AUTH, act):
-            if c2.button("Approve", key=f"ok-{inc['id']}-{act['id']}", type="primary",
-                         width="stretch"):
+            if c2.button(
+                "Approve", key=f"ok-{inc['id']}-{act['id']}", type="primary", width="stretch"
+            ):
                 _decide(inc, act, "approved")
             if c3.button("Reject", key=f"no-{inc['id']}-{act['id']}", width="stretch"):
                 _decide(inc, act, "rejected")
@@ -286,7 +304,9 @@ def _actions(inc: dict) -> None:
 def page_incidents() -> None:
     st.title("Incidents")
     status = st.selectbox(
-        "Status", ["all", "open", "analyzing", "action_proposed", "resolved"], index=0,
+        "Status",
+        ["all", "open", "analyzing", "action_proposed", "resolved"],
+        index=0,
         key="incident-status",
     )
     if AUTH.is_operator:
@@ -302,10 +322,14 @@ def page_incidents() -> None:
         with st.expander(title, expanded=i == first_active):
             _detection(inc)
             if inc.get("report"):
-                st.markdown("**AI report**"
-                            + (" (offline fallback: LLM unavailable)"
-                               if inc.get("offline_report") else
-                               f" ({inc.get('llm_model') or 'LLM'})"))
+                st.markdown(
+                    "**AI report**"
+                    + (
+                        " (offline fallback: LLM unavailable)"
+                        if inc.get("offline_report")
+                        else f" ({inc.get('llm_model') or 'LLM'})"
+                    )
+                )
                 with st.container(border=True):
                     st.markdown(view.demote_headings(inc["report"]))
             else:
@@ -359,8 +383,9 @@ def _decide(inc: dict, act: dict, decision: str) -> None:
     # One atomic update of this action only (storage decide_action): if someone else
     # decided it first, nothing is overwritten and the operator is told.
     if auth.decide(AUTH, mongodb, inc["id"], act, decision):
-        st.toast("Approved: the analyzer runs it within 20 s" if decision == "approved"
-                 else "Rejected")
+        st.toast(
+            "Approved: the analyzer runs it within 20 s" if decision == "approved" else "Rejected"
+        )
     else:
         st.toast("Already decided by someone else: refreshed")
     incidents.clear()
@@ -399,8 +424,11 @@ PAGES = {
 }
 
 choice = st.sidebar.radio("Sentinel", list(PAGES))
-live = st.sidebar.toggle(f"Live (refresh every {LIVE_EVERY_S} s)", key="live",
-                         help="Re-reads the databases on a timer; useful during the demo.")
+live = st.sidebar.toggle(
+    f"Live (refresh every {LIVE_EVERY_S} s)",
+    key="live",
+    help="Re-reads the databases on a timer; useful during the demo.",
+)
 if st.sidebar.button("Refresh now"):
     st.cache_data.clear()
 sidebar_login()

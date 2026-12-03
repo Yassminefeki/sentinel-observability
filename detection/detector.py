@@ -219,8 +219,7 @@ def evaluate(
     anomalies: list[Anomaly] = []
     error_rule = rules.get("error_rate")
     if low_volume and error_rule and calls < error_rule.min_calls:
-        hit = _low_volume_errors(service, windows, low_volume, error_rule, min_samples,
-                                 excluded)
+        hit = _low_volume_errors(service, windows, low_volume, error_rule, min_samples, excluded)
         if hit:
             anomalies.append(hit)
     latency_rule = rules.get("p95_ms")
@@ -269,8 +268,8 @@ def _low_volume_errors(
     current = windows[-1]
     if (_num(current.get("errors")) or 0) <= 0:
         return None  # only fire while errors are still happening
-    recent = windows[-rule.windows:]
-    history = clean_history(windows[:-rule.windows][-HISTORY_WINDOWS:], excluded or [])
+    recent = windows[-rule.windows :]
+    history = clean_history(windows[: -rule.windows][-HISTORY_WINDOWS:], excluded or [])
     if len(history) < min_samples:
         return None
     errors = sum(_num(w.get("errors")) or 0 for w in recent)
@@ -305,18 +304,25 @@ def _low_volume_latency(
     excluded: list[Interval] | None = None,
 ) -> Anomaly | None:
     current = windows[-1]
-    recent = windows[-rule.lookback:]
-    history = clean_history(windows[:-rule.lookback][-HISTORY_WINDOWS:], excluded or [])
-    past = [v for w in history
-            if (_num(w.get("calls")) or 0) > 0 and (v := _num(w.get("p95_ms"))) is not None]
+    recent = windows[-rule.lookback :]
+    history = clean_history(windows[: -rule.lookback][-HISTORY_WINDOWS:], excluded or [])
+    past = [
+        v
+        for w in history
+        if (_num(w.get("calls")) or 0) > 0 and (v := _num(w.get("p95_ms"))) is not None
+    ]
     if len(past) < rule.min_baseline_windows:
         return None
     median = statistics.median(past)
 
     def slow(w: dict[str, Any]) -> bool:
         p95 = _num(w.get("p95_ms"))
-        return ((_num(w.get("calls")) or 0) > 0 and p95 is not None
-                and p95 >= rule.factor * median and p95 - median >= rule.min_delta_ms)
+        return (
+            (_num(w.get("calls")) or 0) > 0
+            and p95 is not None
+            and p95 >= rule.factor * median
+            and p95 - median >= rule.min_delta_ms
+        )
 
     if not slow(current):
         return None
@@ -334,9 +340,12 @@ def _low_volume_latency(
         sigma=sigma,
         window_start=_ts(confirmed[0]["window_start"]),
         window_end=_ts(current.get("window_end") or current["window_start"]),
-        kpi={"p95_ms": [_num(w.get("p95_ms")) for w in recent],
-             "calls": [_num(w.get("calls")) for w in recent],
-             "baseline_median_ms": median, "confirmed_windows": len(confirmed)},
+        kpi={
+            "p95_ms": [_num(w.get("p95_ms")) for w in recent],
+            "calls": [_num(w.get("calls")) for w in recent],
+            "baseline_median_ms": median,
+            "confirmed_windows": len(confirmed),
+        },
         method="low_volume_latency",
     )
 
@@ -355,8 +364,10 @@ class Detector:
     def _refresh_exclusions(self, now: datetime) -> None:
         """Re-read experiments and recent incidents at most once a minute (two small
         MongoDB queries); on failure keep the previous ones."""
-        if self._exclusions_at and (now - self._exclusions_at).total_seconds() < \
-                EXCLUSION_REFRESH_S:
+        if (
+            self._exclusions_at
+            and (now - self._exclusions_at).total_seconds() < EXCLUSION_REFRESH_S
+        ):
             return
         try:
             since = now - EXCLUSION_LOOKBACK
@@ -394,8 +405,13 @@ class Detector:
                 incident_id = mongodb.insert_incident(anomaly.to_incident())
                 log.warning(
                     "incident %s: %s %s=%.4g (mean %.4g, z=%.2f, %s)",
-                    incident_id, service, anomaly.metric, anomaly.value, anomaly.mean,
-                    anomaly.zscore, anomaly.method,
+                    incident_id,
+                    service,
+                    anomaly.metric,
+                    anomaly.value,
+                    anomaly.mean,
+                    anomaly.zscore,
+                    anomaly.method,
                 )
                 raised += 1
         return raised
@@ -404,7 +420,9 @@ class Detector:
 def main() -> None:
     log.info(
         "detector started (interval %ss, warm-up %s windows, threshold %s)",
-        POLL_INTERVAL_S, MIN_SAMPLES, DEFAULT_THRESHOLD,
+        POLL_INTERVAL_S,
+        MIN_SAMPLES,
+        DEFAULT_THRESHOLD,
     )
     startup_check("detector", ["mongodb", "redis"], log)
     detector = Detector()

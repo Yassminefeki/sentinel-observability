@@ -16,11 +16,26 @@ INCIDENT = {
 
 def _patch_sources(monkeypatch, fail_neo4j=False):
     m, n, e = evidence_builder.mongodb, evidence_builder.neo4j_store, evidence_builder.elastic
-    monkeypatch.setattr(m, "get_kpi_history", lambda *a, **k: [
-        {"window_start": "2026-12-03T10:30:00", "calls": 10, "error_rate": 0.4, "p95_ms": 30.0}])
-    monkeypatch.setattr(m, "get_error_spans", lambda *a, **k: [
-        {"name": "PlaceOrder", "duration_ms": 12.0, "status_code": "ERROR",
-         "status_message": "payment failed" * 50, "trace_id": "t1"}])
+    monkeypatch.setattr(
+        m,
+        "get_kpi_history",
+        lambda *a, **k: [
+            {"window_start": "2026-12-03T10:30:00", "calls": 10, "error_rate": 0.4, "p95_ms": 30.0}
+        ],
+    )
+    monkeypatch.setattr(
+        m,
+        "get_error_spans",
+        lambda *a, **k: [
+            {
+                "name": "PlaceOrder",
+                "duration_ms": 12.0,
+                "status_code": "ERROR",
+                "status_message": "payment failed" * 50,
+                "trace_id": "t1",
+            }
+        ],
+    )
     monkeypatch.setattr(m, "get_slowest_spans", lambda *a, **k: [])
 
     def boom(*a, **k):
@@ -31,8 +46,13 @@ def _patch_sources(monkeypatch, fail_neo4j=False):
     monkeypatch.setattr(n, "get_upstream", lambda *a, **k: [{"service": "frontend", "hops": 1}])
     monkeypatch.setattr(n, "get_dependencies", lambda *a, **k: [])
     monkeypatch.setattr(e, "top_error_messages", lambda *a, **k: [{"message": "x", "count": 3}])
-    monkeypatch.setattr(e, "search_logs", lambda *a, **k: [
-        {"@timestamp": "2026-12-03T10:30:10Z", "level": "ERROR", "body": "card declined"}])
+    monkeypatch.setattr(
+        e,
+        "search_logs",
+        lambda *a, **k: [
+            {"@timestamp": "2026-12-03T10:30:10Z", "level": "ERROR", "body": "card declined"}
+        ],
+    )
 
 
 def test_evidence_survives_a_database_failure(monkeypatch):

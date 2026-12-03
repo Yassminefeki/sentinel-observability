@@ -73,8 +73,14 @@ class OpenAICompatibleProvider:
 
     name = "openai-compatible"
 
-    def __init__(self, api_key: str, model: str, base_url: str = DEFAULT_BASE_URL,
-                 timeout_s: float = 30.0, max_tokens: int = 1024) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        base_url: str = DEFAULT_BASE_URL,
+        timeout_s: float = 30.0,
+        max_tokens: int = 1024,
+    ) -> None:
         if not model:
             raise ValueError("LLM_MODEL must be set when LLM_API_KEY is set")
         self.api_key = api_key

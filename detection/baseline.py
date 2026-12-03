@@ -40,8 +40,9 @@ def _ts(value: Any) -> datetime | None:
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
-def experiment_intervals(experiments: Iterable[dict[str, Any]],
-                         grace: timedelta = EXPERIMENT_GRACE) -> list[Interval]:
+def experiment_intervals(
+    experiments: Iterable[dict[str, Any]], grace: timedelta = EXPERIMENT_GRACE
+) -> list[Interval]:
     out = []
     for e in experiments:
         start = _ts(e.get("start"))
@@ -52,9 +53,12 @@ def experiment_intervals(experiments: Iterable[dict[str, Any]],
     return out
 
 
-def incident_intervals(service: str, incidents: Iterable[dict[str, Any]],
-                       before: timedelta = INCIDENT_BEFORE,
-                       after: timedelta = INCIDENT_AFTER) -> list[Interval]:
+def incident_intervals(
+    service: str,
+    incidents: Iterable[dict[str, Any]],
+    before: timedelta = INCIDENT_BEFORE,
+    after: timedelta = INCIDENT_AFTER,
+) -> list[Interval]:
     out = []
     for inc in incidents:
         if inc.get("service") != service:
@@ -75,8 +79,7 @@ def overlaps(window: dict[str, Any], intervals: Iterable[Interval]) -> bool:
     return any(start < b and end > a for a, b in intervals)
 
 
-def clean_history(windows: list[dict[str, Any]],
-                  intervals: list[Interval]) -> list[dict[str, Any]]:
+def clean_history(windows: list[dict[str, Any]], intervals: list[Interval]) -> list[dict[str, Any]]:
     """Baseline windows that overlap none of the intervals."""
     if not intervals:
         return windows

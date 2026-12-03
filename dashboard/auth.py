@@ -56,8 +56,9 @@ def clean_name(name: str) -> str:
     return _NAME_OK.sub("", name).strip()[:40]
 
 
-def login(state: AuthState, name: str, password: str, operator_password: str,
-          now: float | None = None) -> str:
+def login(
+    state: AuthState, name: str, password: str, operator_password: str, now: float | None = None
+) -> str:
     """Try to sign in as operator. Returns a message for the page; updates `state`."""
     now = time.time() if now is None else now
     if not login_enabled(operator_password):
@@ -87,8 +88,9 @@ def require_operator(state: AuthState) -> str:
     return state.actor
 
 
-def decide(state: AuthState, store: IncidentStore, incident_id: str,
-           action: dict[str, Any], decision: str) -> bool:
+def decide(
+    state: AuthState, store: IncidentStore, incident_id: str, action: dict[str, Any], decision: str
+) -> bool:
     """Approve or reject one proposed action, atomically (storage `decide_action`).
 
     Returns True if this call decided it, False if someone else did first.
