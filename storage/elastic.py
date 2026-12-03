@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import Any
@@ -44,7 +45,11 @@ TEMPLATE = {
 
 @lru_cache(maxsize=1)
 def get_client() -> Elasticsearch:
-    return Elasticsearch(get_settings().elasticsearch_url, request_timeout=30)
+    """ELASTICSEARCH_USERNAME / ELASTICSEARCH_PASSWORD are used when security is on."""
+    user = os.environ.get("ELASTICSEARCH_USERNAME", "")
+    password = os.environ.get("ELASTICSEARCH_PASSWORD", "")
+    auth = (user, password) if user and password else None
+    return Elasticsearch(get_settings().elasticsearch_url, basic_auth=auth, request_timeout=30)
 
 
 def ensure_template() -> None:

@@ -3,141 +3,144 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from analysis.flags import FlagStore
 from experiments import evaluation, scenarios
-from experiments.evaluation import evaluate_run, mentions_culprit, to_markdown
 
-T0 = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+T0 = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
 
-
-def at(seconds):
-    return T0 + timedelta(seconds=seconds)
-
-
-SC_PAY = scenarios.asdict(scenarios.get("payment-failure")) | {"on_at": at(120), "off_at": at(360)}
-SC_AD = scenarios.asdict(scenarios.get("ad-failure")) | {"on_at": at(660), "off_at": at(900)}
-RUN = {"_id": "run-x", "started_at": T0, "status": "finished",
-       "params": {"fault_s": 240, "cooldown_s": 300, "baseline_s": 120},
-       "scenarios": [SC_PAY, SC_AD]}
-
-REPORT_OK = "# Report\n## Probable root cause\nThe payment service rejects every token.\n## Impact"
-REPORT_WRONG = "# Report\n## Probable root cause\nThe frontend is overloaded.\n"
-
-
-def incident(i, service, seconds, report=None, flags=()):
-    acts = [{"kind": "disable_feature_flags", "params": {"flags": list(flags)}}] if flags else []
-    return {"id": i, "service": service, "metric": "error_rate", "created_at": at(seconds),
-            "report": report, "actions": acts, "detection_method": "low_volume"}
-
-
-def test_scoring_of_a_run():
-    incidents = [
-        incident("a", "checkout", 250, REPORT_OK, ["paymentFailure"]),
-        incident("b", "payment", 280, REPORT_OK),
-        incident("c", "cart", 300),             # wrong service during payment: false alarm
-        incident("d", "frontend", 1500),        # after every window: false alarm
-    ]
-    res = evaluate_run(RUN, incidents)
-    pay, ad = res.scenarios
-    assert pay.detected and pay.delay_s == 130 and pay.first_service == "checkout"
-    assert pay.root_cause_ok and pay.remediation_ok and pay.detecting_incidents == 2
-    assert not ad.detected and ad.delay_s is None
-    s = res.summary()
-    assert s["recall"] == 0.5 and s["false_alarms"] == 2
-    assert s["incident_precision"] == 0.5 and s["median_delay_s"] == 130
-    md = to_markdown(res, RUN)
-    assert "| payment-failure | `paymentFailure` | yes | 130 s" in md and "**no**" in md
-
-
-def test_incident_in_grace_period_counts():
-    res = evaluate_run(RUN, [incident("a", "ad", 900 + 100)])
-    assert res.scenarios[1].detected and res.false_alarms == []
-
-
-def test_root_cause_match_uses_the_root_cause_section():
-    assert mentions_culprit(REPORT_OK, "payment", ("token",))
-    assert not mentions_culprit(REPORT_WRONG, "payment", ("token",))
-    # "payment" elsewhere in the report does not count
-    assert not mentions_culprit("Summary: payment slow\n## Root cause\nfrontend bug\n",
-                                "payment", ())
-    assert mentions_culprit("## Root Cause\nproduct catalog lock\n", "product-catalog", ())
+FLAGS = {
+    "$schema": "https://flagd.dev/schema/v0/flags.json",
+    "flags": {
+        "paymentFailure": {
+            "state": "ENABLED",
+            "variants": {"100%": 1, "50%": 0.5, "off": 0},
+            "defaultVariant": "off",
+        },
+        "adHighCpu": {
+            "state": "ENABLED",
+            "variants": {"on": True, "off": False},
+            "defaultVariant": "on",
+        },
+    },
+}
 
 
 @pytest.fixture
 def flag_file(tmp_path):
-    names = {s.flag: s.variant for s in scenarios.SCENARIOS}
-    data = {"flags": {f: {"state": "ENABLED", "defaultVariant": "off",
-                          "variants": {v: 1, "off": 0}} for f, v in names.items()}}
-    path = tmp_path / "f.json"
-    path.write_text(json.dumps(data, indent=2) + "\n")
-    return path
+    p = tmp_path / "demo.flagd.json"
+    p.write_text(json.dumps(FLAGS))
+    return scenarios.FlagFile(p)
 
 
-class FakeRuns:
+def test_every_scenario_is_well_formed():
+    names = [s.name for s in scenarios.SCENARIOS]
+    assert len(names) == len(set(names))
+    for s in scenarios.SCENARIOS:
+        if s.flag:
+            assert s.variant and s.target_service and s.expected_metrics
+
+
+def test_set_variant_keeps_inode_and_returns_previous(flag_file):
+    inode = flag_file.path.stat().st_ino
+    assert flag_file.set_variant("paymentFailure", "50%") == "off"
+    assert flag_file.get_variant("paymentFailure") == "50%"
+    assert flag_file.path.stat().st_ino == inode  # flagd's watcher keeps working
+    with pytest.raises(KeyError):
+        flag_file.set_variant("paymentFailure", "75%")
+    with pytest.raises(KeyError):
+        flag_file.set_variant("noSuchFlag", "on")
+
+
+def test_reset_all(flag_file):
+    assert flag_file.reset_all() == ["adHighCpu"]
+    assert flag_file.get_variant("adHighCpu") == "off"
+
+
+class FakeStore:
     def __init__(self):
         self.docs = {}
 
-    def insert_one(self, doc):
-        self.docs[doc["_id"]] = doc
+    def insert_experiment(self, doc):
+        self.docs["1"] = doc
+        return "1"
 
-    def update_one(self, flt, update):
-        doc = self.docs[flt["_id"]]
-        for k, v in update.get("$push", {}).items():
-            doc[k].append(v)
-        doc.update(update.get("$set", {}))
+    def update_experiment(self, exp_id, fields):
+        self.docs[exp_id].update(fields)
 
 
-def test_runner_toggles_flags_and_records_timeline(flag_file):
-    store, runs = FlagStore(flag_file), FakeRuns()
-    seen = []
-
-    def fake_sleep(seconds):
-        seen.append((seconds, dict(store.active())))
-
-    chosen = [scenarios.get("payment-failure"), scenarios.get("ad-failure")]
-    run_id = scenarios.Runner(store, runs).run(chosen, 240, 300, 120, sleep=fake_sleep)
-    assert [s for s, _ in seen] == [120, 240, 300, 240, 300]
-    assert seen[1][1] == {"paymentFailure": "100%"} and seen[3][1] == {"adFailure": "on"}
-    assert store.active() == {}
-    doc = runs.docs[run_id]
-    assert doc["status"] == "finished" and [s["name"] for s in doc["scenarios"]] == [
-        "payment-failure", "ad-failure"]
+def test_run_switches_flag_records_and_restores(flag_file, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(
+        scenarios,
+        "_countdown",
+        lambda s: seen.setdefault("during", flag_file.get_variant("paymentFailure")),
+    )
+    store = FakeStore()
+    doc = scenarios.run(scenarios.get("payment-failure"), flag_file, duration_s=1, store=store)
+    assert seen["during"] == "50%"
+    assert flag_file.get_variant("paymentFailure") == "off"  # restored
+    assert doc["status"] == "done" and store.docs["1"]["status"] == "done"
+    assert store.docs["1"]["end"] >= store.docs["1"]["start"]
 
 
-def test_runner_restores_flags_when_interrupted(flag_file):
-    store, runs = FlagStore(flag_file), FakeRuns()
-    calls = []
+def test_run_restores_on_interrupt(flag_file, monkeypatch):
+    def boom(_s):
+        raise KeyboardInterrupt
 
-    def interrupt_during_fault(seconds):
-        calls.append(seconds)
-        if len(calls) == 2:
-            raise KeyboardInterrupt
-
+    monkeypatch.setattr(scenarios, "_countdown", boom)
+    store = FakeStore()
     with pytest.raises(KeyboardInterrupt):
-        scenarios.Runner(store, runs).run([scenarios.get("payment-failure")], 240, 300, 120,
-                                          sleep=interrupt_during_fault)
-    assert store.active() == {}
-    assert next(iter(runs.docs.values()))["status"] == "interrupted"
+        scenarios.run(scenarios.get("payment-failure"), flag_file, store=store)
+    assert flag_file.get_variant("paymentFailure") == "off"
+    assert store.docs["1"]["status"] == "interrupted"
 
 
-def test_runner_refuses_when_a_flag_is_already_on(flag_file):
-    store = FlagStore(flag_file)
-    store.enable("paymentFailure", "100%")
-    with pytest.raises(RuntimeError):
-        scenarios.Runner(store, FakeRuns()).run([scenarios.get("payment-failure")], 1, 1, 1,
-                                                sleep=lambda s: None)
+def _exp(name, target, start_min, dur_min=5, also=()):
+    return {
+        "scenario": name,
+        "flag": "f",
+        "target_service": target,
+        "also_affected": list(also),
+        "expected_metrics": ["error_rate"],
+        "start": T0 + timedelta(minutes=start_min),
+        "end": T0 + timedelta(minutes=start_min + dur_min),
+    }
 
 
-def test_every_scenario_flag_variant_exists_in_the_demo():
-    path = "/flagd/demo.flagd.json"
-    try:
-        flags = json.load(open(path))["flags"]
-    except OSError:
-        pytest.skip("demo flag file not mounted")
-    for s in scenarios.SCENARIOS:
-        assert s.variant in flags[s.flag]["variants"], s.name
+def _inc(service, minute, metric="error_rate"):
+    return {
+        "service": service,
+        "metric": metric,
+        "value": 0.5,
+        "zscore": 9,
+        "created_at": T0 + timedelta(minutes=minute),
+    }
 
 
-def test_precision_recall_edge_cases():
-    assert evaluation.precision_recall(0, 0, 0) == (0.0, 0.0)
-    assert evaluation.precision_recall(3, 1, 1) == (0.75, 0.75)
+def test_evaluation_counts_and_delays():
+    experiments = [
+        _exp("payment-failure", "payment", 0, also=("checkout",)),
+        _exp("ad-failure", "ad", 20),
+        {"scenario": "baseline", "flag": None, "start": T0 + timedelta(minutes=40)},
+    ]
+    incidents = [
+        _inc("checkout", 1.5),  # victim detected first
+        _inc("payment", 2),  # target, expected metric
+        _inc("payment", 6),  # inside grace (end at 5 min + 2 min)
+        _inc("cart", 3),  # unrelated service during a fault: ignored
+        _inc("frontend", 45, "p95_ms"),  # false positive during the baseline
+    ]
+    r = evaluation.evaluate(experiments, incidents, T0, T0 + timedelta(hours=1), grace_s=120)
+    pay, ad = r.experiments
+    assert pay.detected and pay.first_service == "checkout" and not pay.exact_target
+    assert pay.time_to_detect_s == 90 and pay.expected_metric_hit and pay.matching_incidents == 3
+    assert not ad.detected
+    assert (r.true_positives, r.false_positives, r.detected, r.false_negatives) == (3, 1, 1, 1)
+    assert r.precision == pytest.approx(0.75) and r.recall == pytest.approx(0.5)
+    md = evaluation.to_markdown(r)
+    assert "| ad-failure | ad | **no** |" in md and "recall 50%" in md
+
+
+def test_evaluation_writes_outputs(tmp_path):
+    r = evaluation.evaluate([_exp("x", "a", 0)], [_inc("a", 1)], T0, T0 + timedelta(hours=1))
+    paths = evaluation.write_outputs(r, tmp_path)
+    assert all(p.exists() for p in paths)

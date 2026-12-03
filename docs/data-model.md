@@ -63,20 +63,30 @@ Unique on `(service, metric, window_start)`. Expires after 7 days.
 
 Shape: `storage/schemas/incident.schema.json` (`created_at` / `updated_at` stored as UTC Dates).
 Helpers: `insert_incident`, `list_incidents(limit, status, service)`, `get_incident`,
-`claim_open_incident` (atomically `open` → `analyzing`, oldest first), `update_incident`.
+`claim_open_incident` (atomically `open` → `analyzing`, oldest first; also reclaims an
+incident left in `analyzing` for 5 minutes by a crashed analyzer), `update_incident(id,
+fields, actor="system")` (every update is written to `audit`).
 Functions return the Mongo `_id` as a string field `id`. No TTL.
 
-### `experiment_runs`: fault-scenario runs (written by `experiments/scenarios.py`)
+### `experiments`: one document per fault-injection run (experiments/scenarios.py)
 
 | Field | Type | Meaning |
 |---|---|---|
-| `_id` | string | `run-YYYYMMDD-HHMMSS-xxxx` |
-| `started_at`, `finished_at` | Date | |
-| `status` | string | `running`, `finished`, `interrupted`, `failed` |
-| `params` | object | `{fault_s, cooldown_s, baseline_s}` |
-| `scenarios` | list | one entry per scenario played: `name`, `flag`, `variant`, `culprit`, `expected_services`, `keywords`, `description`, `on_at`, `off_at` |
+| `scenario`, `description` | string | e.g. `payment-failure` |
+| `flag`, `variant` | string or null | flagd flag switched on (null for `baseline`) |
+| `target_service` | string | service whose KPIs should move first |
+| `expected_metrics` | list | KPIs the detector should flag (`error_rate`, `p95_ms`, `request_rate`) |
+| `also_affected` | list | upstream services that may fail too (count as detections) |
+| `start`, `end`, `duration_s` | Date, Date, int | fault window |
+| `status` | string | `running`, `done`, `interrupted`, `failed` |
 
-Read by `experiments/evaluation.py`, which scores the incidents created during the run. No TTL.
+Read by experiments/evaluation.py (precision, recall, time to detect). No TTL.
+
+### `audit`: append-only trail of changes
+
+`{time, actor, action, target, details}`; written by `update_incident` (action
+`incident.update`, details = new status / actions and the changed field names) and by
+`audit_event()`. Expires after `AUDIT_RETENTION_DAYS` (30).
 
 ### `spans`: one document per span
 
@@ -93,7 +103,8 @@ Read by `experiments/evaluation.py`, which scores the incidents created during t
 | `events` | list of `{name, time, attributes}` (first 20) |
 | `http_method`, `http_status`, `http_route`, `rpc_service`, `rpc_method`, `db_system`, `messaging_system`, `peer_service` | copied from attributes when present |
 
-Unique on `(trace_id, span_id)`. Expires after `SPAN_TTL_HOURS` (24).
+Unique on `(trace_id, span_id)`. Expires after `SPAN_TTL_HOURS` (6: the demo produces about
+2,700 spans / 4.5 MB per minute, so 6 h is about 1 million spans).
 
 ## Redis
 
