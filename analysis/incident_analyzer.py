@@ -11,7 +11,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from analysis import actions, evidence_builder, llm_client
+from analysis import actions, evidence_builder, llm_client, trust
 from analysis.flags import FlagStore
 from common.config import get_settings, setup_logging
 from common.connectivity import startup_check
@@ -37,12 +37,17 @@ def _active_flags(executor: actions.Executor, service: str) -> dict[str, str]:
 def analyze(incident: dict[str, Any], executor: actions.Executor) -> dict[str, Any]:
     """Return the fields to store on the incident; runs the automatic actions."""
     evidence = evidence_builder.build_evidence(incident)
+    score = trust.trust_score(incident, evidence)
+    evidence["trust"] = score
     prompt = evidence_builder.evidence_to_prompt(evidence)
     report = llm_client.generate(prompt)
     active = _active_flags(executor, incident.get("service", ""))
-    proposed = actions.propose_actions(incident, report, active)
+    auto = get_settings().auto_rollback and trust.allows_auto_rollback(incident, score)
+    proposed = actions.propose_actions(incident, report, active, auto_rollback=auto)
     return {
         "status": "action_proposed",
+        "trust": score,
+        "detection_confidence": trust.detection_confidence(incident),
         "report": report,
         "actions": [executor.run(a.to_dict(), incident) for a in proposed],
         "llm_model": get_settings().llm_model or "fallback",

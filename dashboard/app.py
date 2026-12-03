@@ -252,6 +252,9 @@ def _detection(inc: dict) -> None:
         f"**{view.detection_label(inc)}** · window {view.clock(inc.get('window_start'))[:8]}"
         f"–{view.clock(inc.get('window_end'))}"
     )
+    line = view.trust_line(inc)
+    if line:
+        st.markdown(line)
 
 
 def _actions(inc: dict) -> None:

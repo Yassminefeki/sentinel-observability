@@ -11,7 +11,7 @@ least-privilege `sentinel_app` accounts, and caches reads for 10 s (60 s for the
 | Overview | one-line pipeline status, consumer heartbeats (up / stale / down), active incidents, actions waiting for an operator, latest notifications, latest 30 s window of every service | Redis heartbeats and notifications, MongoDB `service_kpis` and `incidents` |
 | Services | request rate, error rate and p50/p95/p99 over the last 2 h for one service, with its incidents drawn as red dashed lines; callers, callees and dependencies | Redis KPI series, MongoDB `incidents`, Neo4j |
 | Dependency graph | the service call graph active in the last N minutes (edges in red when they have errors), databases and brokers | Neo4j |
-| Incidents | every incident, unresolved first: value, baseline, detection rule and window; the AI report; the actions with their status, result and who decided them; the audit trail on demand | MongoDB `incidents`, `audit` |
+| Incidents | every incident, unresolved first: value, baseline, detection rule and window; the observability trust score with its four components, notes and the detection confidence; the AI report; the actions with their status, result and who decided them; the audit trail on demand | MongoDB `incidents`, `audit` |
 
 **Live mode.** A sidebar switch re-reads the databases every 10 s (a Streamlit fragment, so
 only the page body reruns and an open incident stays open); off by default.

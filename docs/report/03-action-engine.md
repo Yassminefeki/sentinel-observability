@@ -9,7 +9,7 @@ attached, not parsed, so a hallucination cannot trigger an action):
 |---|---|---|
 | `notify` | automatic | every incident |
 | `annotate` | automatic | every incident (report attached) |
-| `disable_feature_flags` | operator | a demo fault flag related to the service is on (`analysis/flags.py` maps services to flags) |
+| `disable_feature_flags` | operator (automatic only with `AUTO_ROLLBACK=true`, see below) | a demo fault flag related to the service is on (`analysis/flags.py` maps services to flags) |
 | `check_recent_changes` | operator | error-rate anomaly with no related flag on |
 | `restart_service` | operator | error-rate anomaly |
 | `scale_out`, `check_downstream` | operator | latency anomaly |
@@ -49,6 +49,15 @@ actually on, and runs only after approval. Live test (3 December 2026): `payment
 (`paymentFailure`) proposed → approved on the dashboard → flag off **2 s** later, result
 "switched off: paymentFailure (was 100%)".
 
+## Confidence-based automation (off by default)
+
+With `AUTO_ROLLBACK=true`, the flag rollback runs without an operator only when **both** the
+observability trust score is high (≥ 75) and the detection confidence is high (z-score ≥ 6,
+or the low-volume error rule with ≥ 80 % of calls failing). Its reason then says it was
+automatic, and the incident update is audited as usual. Every other action keeps its mode;
+restarts and scaling are never automatic. The default is off, so the demo and the evaluation
+keep a human approval for every rollback.
+
 ## Human in the loop
 
 The dashboard is read-only for everyone (viewer). Only a signed-in operator (name + shared
@@ -61,5 +70,5 @@ login for 30 s. No action other than `notify` and `annotate` runs without an ope
 - `disable_feature_flags` is specific to the demo; in production the equivalent would be a
   rollback or a feature-flag service API.
 - An action left in `executing` by a crash of the analyzer is not retried automatically.
-- The automation rule is binary (automatic or operator); a confidence-based rule (automatic
-  rollback only when detection confidence and data quality are high) is future work.
+- The confidence-based rule is off by default and was not used in the evaluation; its
+  thresholds (trust ≥ 75, z ≥ 6 or ≥ 80 % errors) are design choices, not tuned on data.
