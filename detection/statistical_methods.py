@@ -10,6 +10,20 @@ DEFAULT_MIN_SIGMA = 1e-3
 DEFAULT_THRESHOLD = 3.0
 
 
+def baseline(
+    history: Sequence[float], *, min_sigma: float = DEFAULT_MIN_SIGMA
+) -> tuple[float, float]:
+    """Return (mean, sigma) of `history`, with sigma clamped to at least `min_sigma`."""
+    if min_sigma <= 0:
+        raise ValueError("min_sigma must be > 0")
+    n = len(history)
+    if n < 2:
+        raise ValueError("need at least 2 points")
+    mean = math.fsum(history) / n
+    variance = math.fsum((x - mean) ** 2 for x in history) / (n - 1)  # sample variance
+    return mean, max(math.sqrt(variance), min_sigma)
+
+
 def zscore(
     value: float,
     history: Sequence[float],
@@ -27,12 +41,9 @@ def zscore(
         raise ValueError("min_samples must be >= 2")
     if min_sigma <= 0:
         raise ValueError("min_sigma must be > 0")
-    n = len(history)
-    if n < min_samples:
+    if len(history) < min_samples:
         return None
-    mean = math.fsum(history) / n
-    variance = math.fsum((x - mean) ** 2 for x in history) / (n - 1)  # sample variance
-    sigma = max(math.sqrt(variance), min_sigma)
+    mean, sigma = baseline(history, min_sigma=min_sigma)
     return (value - mean) / sigma
 
 
