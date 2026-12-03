@@ -22,6 +22,7 @@ class Settings:
     elasticsearch_url: str
     llm_api_key: str
     llm_model: str
+    llm_base_url: str
 
     # Kafka topics (fixed data contract, see docs/telemetry-formats.md)
     topic_metrics: str = "otel.metrics"
@@ -40,6 +41,7 @@ class Settings:
             elasticsearch_url=_env("ELASTICSEARCH_URL", "http://localhost:9200"),
             llm_api_key=_env("LLM_API_KEY"),
             llm_model=_env("LLM_MODEL"),
+            llm_base_url=_env("LLM_BASE_URL"),
         )
 
 
