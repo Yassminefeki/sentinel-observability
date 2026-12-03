@@ -144,3 +144,42 @@ def test_evaluation_writes_outputs(tmp_path):
     r = evaluation.evaluate([_exp("x", "a", 0)], [_inc("a", 1)], T0, T0 + timedelta(hours=1))
     paths = evaluation.write_outputs(r, tmp_path)
     assert all(p.exists() for p in paths)
+
+
+REPORT_OK = (
+    "# Report\n## Probable root cause\nThe payment service rejects every token.\n"
+    "## Impact\n"
+)
+REPORT_WRONG = "# Summary\npayment errors\n## Probable root cause\nThe frontend is overloaded.\n"
+
+
+def test_evaluation_judges_root_cause_and_remediation():
+    rollback = [{"kind": "disable_feature_flags", "params": {"flags": ["f"]}}]
+    experiments = [_exp("payment-failure", "payment", 0, also=("checkout",)),
+                   _exp("ad-failure", "ad", 20)]
+    incidents = [
+        _inc("checkout", 1) | {"report": REPORT_WRONG},
+        _inc("payment", 2) | {"report": REPORT_OK, "actions": rollback},
+        _inc("ad", 21) | {"report": "## Root cause\nthe ad service", "offline_report": True},
+    ]
+    r = evaluation.evaluate(experiments, incidents, T0, T0 + timedelta(hours=1))
+    pay, ad = r.experiments
+    assert pay.root_cause_named and pay.remediation_proposed
+    assert not ad.root_cause_named  # the offline fallback does not count as an analysis
+    assert not ad.remediation_proposed
+    assert r.root_cause_rate == pytest.approx(0.5) and r.remediation_rate == pytest.approx(0.5)
+    md = evaluation.to_markdown(r)
+    assert "| yes | yes |" in md and "root cause named by the LLM report in **50%**" in md
+
+
+def test_root_cause_section_is_what_counts():
+    assert evaluation.names_service(REPORT_OK, "payment")
+    assert not evaluation.names_service(REPORT_WRONG, "payment")  # only in the summary
+    assert evaluation.names_service("## Root Cause\nproduct catalog lock", "product-catalog")
+    assert not evaluation.names_service(None, "payment")
+
+
+def test_rates_are_empty_without_detections():
+    r = evaluation.evaluate([_exp("x", "a", 0)], [], T0, T0 + timedelta(hours=1))
+    assert r.root_cause_rate is None and r.remediation_rate is None
+    assert "**-**" in evaluation.to_markdown(r)

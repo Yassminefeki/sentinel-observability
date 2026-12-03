@@ -10,6 +10,11 @@ are FALSE POSITIVES, counted over the whole evaluation period (baseline runs inc
 
 Outputs a Markdown table (per scenario: detected, time to detect, which metric fired) plus
 precision, recall and mean time to detect, and the same data as CSV and JSON.
+
+Two further columns judge the analysis and action engine on the matching incidents:
+- ROOT CAUSE NAMED: an LLM report (not the offline fallback) names the target service in
+  its root-cause section;
+- REMEDIATION PROPOSED: an incident proposes `disable_feature_flags` for the injected flag.
 """
 
 from __future__ import annotations
@@ -23,6 +28,35 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_GRACE_S = 120  # a KPI window closes ~50 s after its start, the detector adds ~15 s
+ROOT_CAUSE_SECTION_CHARS = 1500
+
+
+def root_cause_section(report: str) -> str:
+    """Lower-cased root-cause part of a Markdown report (whole report without such heading)."""
+    text = report.lower()
+    start = text.find("root cause")
+    if start < 0:
+        return text
+    end = text.find("\n#", start + len("root cause"))
+    return text[start:end if end > 0 else start + ROOT_CAUSE_SECTION_CHARS]
+
+
+def names_service(report: str | None, service: str) -> bool:
+    """True if the report's root-cause section names `service` (product-catalog, product
+    catalog and productcatalog all count)."""
+    if not report or not service:
+        return False
+    section = root_cause_section(report)
+    variants = {service, service.replace("-", " "), service.replace("-", "")}
+    return any(v.lower() in section for v in variants)
+
+
+def proposes_flag_rollback(incident: dict, flag: str) -> bool:
+    return any(
+        a.get("kind") == "disable_feature_flags"
+        and flag in (a.get("params") or {}).get("flags", [])
+        for a in incident.get("actions") or []
+    )
 
 
 def precision_recall(tp: int, fp: int, fn: int) -> tuple[float, float]:
@@ -51,6 +85,8 @@ class ExperimentResult:
     first_metric: str | None = None
     matching_incidents: int = 0
     expected_metric_hit: bool = False
+    root_cause_named: bool = False  # an LLM report names the target in its root-cause section
+    remediation_proposed: bool = False  # disable_feature_flags proposed for the injected flag
 
 
 @dataclass
@@ -66,6 +102,8 @@ class Report:
     precision: float = 0.0
     recall: float = 0.0
     mean_time_to_detect_s: float | None = None
+    root_cause_rate: float | None = None  # over detected faults
+    remediation_rate: float | None = None  # over detected faults
     false_positive_incidents: list[dict] = field(default_factory=list)
 
 
@@ -111,6 +149,14 @@ def evaluate(
                 inc.get("service") == exp.get("target_service") and inc.get("metric") in expected
                 for _, inc in matches
             )
+            res.root_cause_named = any(
+                not inc.get("offline_report")
+                and names_service(inc.get("report"), exp.get("target_service", ""))
+                for _, inc in matches
+            )
+            res.remediation_proposed = any(
+                proposes_flag_rollback(inc, exp["flag"]) for _, inc in matches
+            )
         report.experiments.append(res)
 
     windows = [(_ts(e["start"]), _end(e) + grace) for e in faults]
@@ -139,7 +185,15 @@ def evaluate(
     _, report.recall = precision_recall(report.detected, 0, report.false_negatives)
     delays = [r.time_to_detect_s for r in report.experiments if r.time_to_detect_s is not None]
     report.mean_time_to_detect_s = sum(delays) / len(delays) if delays else None
+    hits = [r for r in report.experiments if r.detected]
+    if hits:
+        report.root_cause_rate = sum(r.root_cause_named for r in hits) / len(hits)
+        report.remediation_rate = sum(r.remediation_proposed for r in hits) / len(hits)
     return report
+
+
+def _pct(x: float | None) -> str:
+    return "-" if x is None else f"{x:.0%}"
 
 
 def to_markdown(r: Report) -> str:
@@ -148,8 +202,8 @@ def to_markdown(r: Report) -> str:
         f"grace {r.grace_s} s)",
         "",
         "| Scenario | Target | Detected | Time to detect | First incident | On target "
-        "| Expected metric |",
-        "|---|---|---|---|---|---|---|",
+        "| Expected metric | Root cause named | Remediation proposed |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for e in r.experiments:
         ttd = f"{e.time_to_detect_s:.0f} s" if e.time_to_detect_s is not None else "-"
@@ -157,7 +211,9 @@ def to_markdown(r: Report) -> str:
         lines.append(
             f"| {e.scenario} | {e.target_service} | {'yes' if e.detected else '**no**'} | {ttd} "
             f"| {first} | {'yes' if e.exact_target else 'no'} "
-            f"| {'yes' if e.expected_metric_hit else 'no'} |"
+            f"| {'yes' if e.expected_metric_hit else 'no'} "
+            f"| {'yes' if e.root_cause_named else 'no'} "
+            f"| {'yes' if e.remediation_proposed else 'no'} |"
         )
     mttd = f"{r.mean_time_to_detect_s:.0f} s" if r.mean_time_to_detect_s is not None else "-"
     lines += [
@@ -166,6 +222,8 @@ def to_markdown(r: Report) -> str:
         f"- Incidents explained by a fault: {r.true_positives}, false positives: "
         f"{r.false_positives} -> **precision {r.precision:.0%}**",
         f"- Mean time to detect: **{mttd}**",
+        f"- Of the detected faults: root cause named by the LLM report in "
+        f"**{_pct(r.root_cause_rate)}**, flag rollback proposed in **{_pct(r.remediation_rate)}**",
     ]
     if r.false_positive_incidents:
         lines += ["", "False positives:", ""]
