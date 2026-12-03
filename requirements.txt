@@ -12,4 +12,5 @@ uvicorn==0.55.0
 
 # Dev / CI
 pytest==9.2.0
+mongomock==4.3.0        # in-memory MongoDB for unit tests
 ruff==0.17.6

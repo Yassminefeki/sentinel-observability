@@ -68,6 +68,23 @@ incident left in `analyzing` for 5 minutes by a crashed analyzer), `update_incid
 fields, actor="system")` (every update is written to `audit`).
 Functions return the Mongo `_id` as a string field `id`. No TTL.
 
+Each element of `actions` (analysis/actions.py) has an `id` (12 hex characters, assigned by
+`insert_incident` / `update_incident` when missing; older incidents are back-filled when a
+consumer starts) and a `status` that only moves along this life cycle, one atomic update
+per step (storage/mongodb.py):
+
+| Step | Function | Caller | Extra fields set |
+|---|---|---|---|
+| `proposed` → `approved` / `rejected` | `decide_action(incident_id, action_id, decision, actor)` | dashboard | `decided_by`, `decided_at` |
+| `approved` → `executing` | `claim_approved_action(actor, incident_id=None)` → `(incident, action)` or `None` | analyzer | `claimed_at` |
+| `executing` → `done` / `manual` / `failed` | `finish_action(incident_id, action_id, status, result)` | analyzer | `result`, `finished_at` |
+
+Each returns `True` (or the claimed action) only if that call made the change, so two
+operators, or two analyzer cycles, can never act on the same action twice. Every step
+writes an `action.transition` entry to `audit`. Writing the whole `actions` list with
+`update_incident` remains possible (e.g. when the analyzer first stores the proposals), but
+must not be used to change one action.
+
 ### `experiments`: one document per fault-injection run (experiments/scenarios.py)
 
 | Field | Type | Meaning |
