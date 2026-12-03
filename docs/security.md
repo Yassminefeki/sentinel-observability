@@ -103,6 +103,21 @@ and the old `.env` on the app node, then `up -d` on both.
 The remaining G1 items are on the app side: "viewer cannot approve" (dashboard) and "`audit`
 filled" after an approval.
 
+## Dashboard roles
+
+The dashboard is **read-only** for everyone by default (viewer): no Approve, Reject or
+Mark resolved buttons. Operators sign in from the sidebar with their name and the shared
+`OPERATOR_PASSWORD` from the app node's `.env`; when the variable is empty, the login is
+disabled and the dashboard stays read-only. Five wrong passwords lock the login for 30 s.
+
+Every operator decision goes through `decide_action` (one atomic update of that action) or
+`update_incident`, with actor `operator:<name>`, so the `audit` collection records who
+approved, rejected or resolved what. Code: `dashboard/auth.py`; tests:
+`tests/unit/test_dashboard_auth.py` (viewer refused, lockout, two operators at once).
+
+Limits: one shared operator password, no per-user accounts; the session ends when the
+browser tab is closed or the dashboard restarts.
+
 ## Audit
 
 - Every incident change (`update_incident`: status, actions approved or rejected) is
