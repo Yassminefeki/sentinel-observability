@@ -94,9 +94,13 @@ def propose_actions(
     ]
     if active_flags:
         names = ", ".join(f"{k}={v}" for k, v in sorted(active_flags.items()))
-        rollback = Action("disable_feature_flags", service, ApprovalMode.OPERATOR,
-                          f"fault flags related to {service} are on: {names}",
-                          {"flags": sorted(active_flags)})
+        rollback = Action(
+            "disable_feature_flags",
+            service,
+            ApprovalMode.OPERATOR,
+            f"fault flags related to {service} are on: {names}",
+            {"flags": sorted(active_flags)},
+        )
         if auto_rollback:
             rollback.mode = ApprovalMode.AUTOMATIC
             rollback.reason += " (automatic: high trust score and detection confidence)"
@@ -104,24 +108,45 @@ def propose_actions(
     if metric == "error_rate":
         if not active_flags:
             proposals.append(
-                Action("check_recent_changes", service, ApprovalMode.OPERATOR,
-                       "error rate above baseline: check recent deploys and configuration")
+                Action(
+                    "check_recent_changes",
+                    service,
+                    ApprovalMode.OPERATOR,
+                    "error rate above baseline: check recent deploys and configuration",
+                )
             )
         proposals.append(
-            Action("restart_service", service, ApprovalMode.OPERATOR,
-                   "errors persist after the change is reverted")
+            Action(
+                "restart_service",
+                service,
+                ApprovalMode.OPERATOR,
+                "errors persist after the change is reverted",
+            )
         )
     elif metric == "p95_ms":
         proposals += [
-            Action("scale_out", service, ApprovalMode.OPERATOR,
-                   "latency above baseline: add capacity", {"replicas": "+1"}),
-            Action("check_downstream", service, ApprovalMode.OPERATOR,
-                   "latency may come from a slow dependency"),
+            Action(
+                "scale_out",
+                service,
+                ApprovalMode.OPERATOR,
+                "latency above baseline: add capacity",
+                {"replicas": "+1"},
+            ),
+            Action(
+                "check_downstream",
+                service,
+                ApprovalMode.OPERATOR,
+                "latency may come from a slow dependency",
+            ),
         ]
     elif metric == "request_rate":
         proposals.append(
-            Action("check_upstream_traffic", service, ApprovalMode.OPERATOR,
-                   "traffic changed sharply: check callers and the load generator")
+            Action(
+                "check_upstream_traffic",
+                service,
+                ApprovalMode.OPERATOR,
+                "traffic changed sharply: check callers and the load generator",
+            )
         )
     for a in proposals:
         if a.kind not in auto_kinds:
@@ -146,8 +171,11 @@ class Executor:
             return action
         try:
             if kind not in EXECUTABLE_KINDS:
-                return {**action, "status": "manual",
-                        "result": "no automation for this action: perform it manually"}
+                return {
+                    **action,
+                    "status": "manual",
+                    "result": "no automation for this action: perform it manually",
+                }
             result = getattr(self, f"_{kind}")(action, incident)
             return {**action, "status": "done", "result": result}
         except Exception as exc:

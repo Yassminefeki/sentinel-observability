@@ -8,12 +8,21 @@ from analysis.flags import FlagStore
 
 FLAGS = {
     "flags": {
-        "paymentFailure": {"state": "ENABLED", "defaultVariant": "100%",
-                           "variants": {"100%": 1, "off": 0}},
-        "paymentUnreachable": {"state": "ENABLED", "defaultVariant": "off",
-                               "variants": {"on": True, "off": False}},
-        "adFailure": {"state": "ENABLED", "defaultVariant": "on",
-                      "variants": {"on": True, "off": False}},
+        "paymentFailure": {
+            "state": "ENABLED",
+            "defaultVariant": "100%",
+            "variants": {"100%": 1, "off": 0},
+        },
+        "paymentUnreachable": {
+            "state": "ENABLED",
+            "defaultVariant": "off",
+            "variants": {"on": True, "off": False},
+        },
+        "adFailure": {
+            "state": "ENABLED",
+            "defaultVariant": "on",
+            "variants": {"on": True, "off": False},
+        },
     }
 }
 INCIDENT = {"id": "i1", "service": "payment", "metric": "error_rate", "value": 0.8}
@@ -34,7 +43,7 @@ class FakePipe:
         self.store.setdefault(key, []).insert(0, value)
 
     def ltrim(self, key, start, end):
-        self.store[key] = self.store[key][start:end + 1]
+        self.store[key] = self.store[key][start : end + 1]
 
     def expire(self, key, ttl):
         self.store["ttl:" + key] = ttl
@@ -54,7 +63,7 @@ class FakeRedis:
         return FakePipe(self.store)
 
     def lrange(self, key, start, end):
-        return self.store.get(key, [])[start:end + 1]
+        return self.store.get(key, [])[start : end + 1]
 
 
 def test_flag_store_lists_and_disables_related_flags(flag_file):
@@ -94,8 +103,13 @@ def test_automatic_actions_run_and_operator_actions_wait(flag_file):
 
 def test_approved_flag_action_switches_the_flag_off(flag_file):
     ex = Executor(FakeRedis(), FlagStore(flag_file))
-    action = {"kind": "disable_feature_flags", "target": "payment", "mode": "operator",
-              "status": "approved", "params": {"flags": ["paymentFailure"]}}
+    action = {
+        "kind": "disable_feature_flags",
+        "target": "payment",
+        "mode": "operator",
+        "status": "approved",
+        "params": {"flags": ["paymentFailure"]},
+    }
     out = ex.run(action, INCIDENT)
     assert out["status"] == "done" and "paymentFailure (was 100%)" in out["result"]
     assert FlagStore(flag_file).active() == {"adFailure": "on"}
@@ -105,8 +119,15 @@ def test_approved_manual_and_failing_actions(tmp_path):
     ex = Executor(FakeRedis(), FlagStore(tmp_path / "missing.json"))
     manual = ex.run({"kind": "restart_service", "mode": "operator", "status": "approved"}, {})
     assert manual["status"] == "manual"
-    failed = ex.run({"kind": "disable_feature_flags", "mode": "operator", "status": "approved",
-                     "params": {"flags": ["paymentFailure"]}}, {})
+    failed = ex.run(
+        {
+            "kind": "disable_feature_flags",
+            "mode": "operator",
+            "status": "approved",
+            "params": {"flags": ["paymentFailure"]},
+        },
+        {},
+    )
     assert failed["status"] == "failed" and "FileNotFoundError" in failed["result"]
     rejected = {"kind": "restart_service", "mode": "operator", "status": "rejected"}
     assert ex.run(rejected, {}) == rejected
@@ -135,8 +156,12 @@ def test_execute_approved_runs_only_approved_actions(db, flag_file):
 
     inc, _ = _incident_with(
         {"kind": "notify", "mode": "automatic", "status": "done", "result": "ok"},
-        {"kind": "disable_feature_flags", "mode": "operator", "status": "approved",
-         "params": {"flags": ["paymentFailure"]}},
+        {
+            "kind": "disable_feature_flags",
+            "mode": "operator",
+            "status": "approved",
+            "params": {"flags": ["paymentFailure"]},
+        },
         {"kind": "restart_service", "mode": "operator", "status": "proposed"},
     )
     ex = Executor(FakeRedis(), FlagStore(flag_file))
@@ -146,11 +171,16 @@ def test_execute_approved_runs_only_approved_actions(db, flag_file):
     assert "paymentFailure (was 100%)" in stored[1]["result"]
     assert FlagStore(flag_file).active_for("payment") == {}
     assert incident_analyzer.execute_approved(ex) == 0  # nothing approved any more
-    steps = [e["details"] for e in mongodb.list_audit(10, target=inc)
-             if e["action"] == "action.transition"]
+    steps = [
+        e["details"]
+        for e in mongodb.list_audit(10, target=inc)
+        if e["action"] == "action.transition"
+    ]
     # both steps are audited (same millisecond, so compared without order)
     assert {(d["from"], d["to"]) for d in steps} == {
-        ("approved", "executing"), ("executing", "done")}
+        ("approved", "executing"),
+        ("executing", "done"),
+    }
 
 
 def test_manual_and_failed_outcomes_are_recorded(db, tmp_path):
@@ -158,8 +188,12 @@ def test_manual_and_failed_outcomes_are_recorded(db, tmp_path):
 
     inc, _ = _incident_with(
         {"kind": "restart_service", "mode": "operator", "status": "approved"},
-        {"kind": "disable_feature_flags", "mode": "operator", "status": "approved",
-         "params": {"flags": ["paymentFailure"]}},
+        {
+            "kind": "disable_feature_flags",
+            "mode": "operator",
+            "status": "approved",
+            "params": {"flags": ["paymentFailure"]},
+        },
     )
     ex = Executor(FakeRedis(), FlagStore(tmp_path / "missing.json"))
     assert incident_analyzer.execute_approved(ex) == 2
@@ -173,10 +207,12 @@ def test_two_analyzers_never_run_the_same_action_twice(db, flag_file):
 
     from storage import mongodb
 
-    inc, _ = _incident_with(*[
-        {"kind": "notify", "mode": "operator", "status": "approved", "reason": f"n{i}"}
-        for i in range(6)
-    ])
+    inc, _ = _incident_with(
+        *[
+            {"kind": "notify", "mode": "operator", "status": "approved", "reason": f"n{i}"}
+            for i in range(6)
+        ]
+    )
     redis = FakeRedis()
     counts = {}
     barrier = threading.Barrier(2)

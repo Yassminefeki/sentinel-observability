@@ -29,8 +29,7 @@ ENV_HINT = {
     "neo4j": "NEO4J_USER / NEO4J_PASSWORD",
     "elasticsearch": "ELASTICSEARCH_USERNAME / ELASTICSEARCH_PASSWORD",
 }
-LABEL = {"mongodb": "MongoDB", "redis": "Redis", "neo4j": "Neo4j",
-         "elasticsearch": "Elasticsearch"}
+LABEL = {"mongodb": "MongoDB", "redis": "Redis", "neo4j": "Neo4j", "elasticsearch": "Elasticsearch"}
 
 
 @dataclass(frozen=True)
@@ -50,14 +49,20 @@ class CheckResult:
         if self.status == OK:
             return f"{name}: connected as {who}"
         if self.status == AUTH:
-            return (f"{name}: authentication failed for {who}: wrong user name or password. "
-                    f"Check {hint} in .env.")
+            return (
+                f"{name}: authentication failed for {who}: wrong user name or password. "
+                f"Check {hint} in .env."
+            )
         if self.status == MISSING:
-            return (f"{name}: no credentials set but the server requires them. "
-                    f"Set {hint} in .env (docs/security.md).")
+            return (
+                f"{name}: no credentials set but the server requires them. "
+                f"Set {hint} in .env (docs/security.md)."
+            )
         if self.status == PERMISSION:
-            return (f"{name}: {who} is not allowed to do what this service needs "
-                    f"({self.detail}). Ask the data node owner to check the role or ACL.")
+            return (
+                f"{name}: {who} is not allowed to do what this service needs "
+                f"({self.detail}). Ask the data node owner to check the role or ACL."
+            )
         return f"{name}: unreachable ({self.detail}); will keep retrying."
 
 
@@ -69,10 +74,18 @@ def uri_user(uri: str) -> str:
         return ""
 
 
-MISSING_HINTS = ("missing authentication credentials", "noauth", "authentication required",
-                 "requires authentication")
-AUTH_HINTS = ("authentication failed", "wrongpass", "invalid username-password",
-              "unable to authenticate")
+MISSING_HINTS = (
+    "missing authentication credentials",
+    "noauth",
+    "authentication required",
+    "requires authentication",
+)
+AUTH_HINTS = (
+    "authentication failed",
+    "wrongpass",
+    "invalid username-password",
+    "unable to authenticate",
+)
 PERMISSION_HINTS = ("not authorized", "noperm", "no permissions", "is unauthorized for user")
 
 
@@ -88,8 +101,11 @@ def classify(exc: BaseException) -> str:
         return PERMISSION
     if any(h in text for h in MISSING_HINTS):
         return MISSING
-    if name in ("AuthenticationError", "AuthError", "AuthenticationException") \
-            or getattr(exc, "code", None) == 18 or any(h in text for h in AUTH_HINTS):
+    if (
+        name in ("AuthenticationError", "AuthError", "AuthenticationException")
+        or getattr(exc, "code", None) == 18
+        or any(h in text for h in AUTH_HINTS)
+    ):
         return AUTH
     if getattr(exc, "code", None) == 13 or any(h in text for h in PERMISSION_HINTS):
         return PERMISSION
@@ -140,17 +156,22 @@ def _probes() -> dict[str, tuple[Callable[[], object], str]]:
     }
 
 
-def check_all(stores: list[str],
-              probes: dict[str, tuple[Callable[[], object], str]] | None = None,
-              ) -> list[CheckResult]:
+def check_all(
+    stores: list[str],
+    probes: dict[str, tuple[Callable[[], object], str]] | None = None,
+) -> list[CheckResult]:
     probes = probes or _probes()
     return [check_store(s, *probes[s]) for s in stores]
 
 
-def startup_check(service: str, required: list[str], log: logging.Logger,
-                  optional: list[str] | None = None,
-                  probes: dict[str, tuple[Callable[[], object], str]] | None = None,
-                  exit_fn: Callable[[int], object] = sys.exit) -> list[CheckResult]:
+def startup_check(
+    service: str,
+    required: list[str],
+    log: logging.Logger,
+    optional: list[str] | None = None,
+    probes: dict[str, tuple[Callable[[], object], str]] | None = None,
+    exit_fn: Callable[[int], object] = sys.exit,
+) -> list[CheckResult]:
     """Log one line per database; stop the service on a credentials or permission problem
     with a `required` database. Problems with `optional` ones are logged as warnings."""
     optional = optional or []
@@ -165,7 +186,11 @@ def startup_check(service: str, required: list[str], log: logging.Logger,
             log.warning(r.message() + suffix)
     fatal = [r for r in results if r.fatal and r.store in required]
     if fatal:
-        log.error("%s stopped: fix the credentials above, then restart it "
-                  "(docker compose -f docker-compose.app.yml up -d %s)", service, service)
+        log.error(
+            "%s stopped: fix the credentials above, then restart it "
+            "(docker compose -f docker-compose.app.yml up -d %s)",
+            service,
+            service,
+        )
         exit_fn(EXIT_CONFIG)
     return results

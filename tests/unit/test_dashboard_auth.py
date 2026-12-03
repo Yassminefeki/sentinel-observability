@@ -23,8 +23,12 @@ class FakeStore:
         return True
 
 
-ACTION = {"id": "a1b2c3d4e5f6", "kind": "disable_feature_flags", "mode": "operator",
-          "status": "proposed"}
+ACTION = {
+    "id": "a1b2c3d4e5f6",
+    "kind": "disable_feature_flags",
+    "mode": "operator",
+    "status": "proposed",
+}
 
 
 def operator(name="Yesmine"):
@@ -115,8 +119,10 @@ def test_two_operators_click_at_once_only_one_decision_wins(db):
         barrier.wait()
         results[name] = auth.decide(state, mongodb, inc, act, decision)
 
-    threads = [threading.Thread(target=click, args=("Nour", nour, "approved")),
-               threading.Thread(target=click, args=("Yesmine", yesmine, "rejected"))]
+    threads = [
+        threading.Thread(target=click, args=("Nour", nour, "approved")),
+        threading.Thread(target=click, args=("Yesmine", yesmine, "rejected")),
+    ]
     for t in threads:
         t.start()
     for t in threads:

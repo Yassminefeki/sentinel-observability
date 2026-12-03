@@ -45,7 +45,8 @@ class FlagStore:
         return {
             name: f.get("defaultVariant")
             for name, f in flags.items()
-            if f.get("state") == "ENABLED" and f.get("defaultVariant") != OFF
+            if f.get("state") == "ENABLED"
+            and f.get("defaultVariant") != OFF
             and OFF in f.get("variants", {})
         }
 
