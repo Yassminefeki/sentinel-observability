@@ -12,9 +12,19 @@
 
 ## Start, check, stop
 
+One command (preflight checks, start, wait until every core service is healthy, full check;
+exit code 0 only if everything passes):
+
+```bash
+./scripts/data-node.sh up        # also: verify | status | stop
+```
+
+The same steps by hand:
+
 ```bash
 docker compose -f docker-compose.data.yml up -d --build
-./scripts/check-data-node.sh          # containers, ports, topic offsets, lag, counts, memory
+./scripts/check-data-node.sh          # containers, ports, offsets, lag, heartbeats, counts, memory;
+                                      # ends with RESULT: OK / RESULT: n problem(s) (exit 1)
 ./scripts/check-data-node.sh peek     # one raw message per topic
 docker compose -f docker-compose.data.yml logs -f --since 5m metrics-consumer traces-consumer logs-consumer
 docker compose -f docker-compose.data.yml stop    # keeps everything; `down` keeps the volumes too
@@ -64,11 +74,43 @@ Edit `.env`, then `docker compose -f docker-compose.data.yml up -d traces-consum
 `metrics-consumer`): the consumer updates the TTL index on start (`collMod`), and MongoDB
 removes expired documents within a minute.
 
-## After a reboot
+## Boot and reboot
 
-Tailscale starts first, then Docker restarts every container (`restart: unless-stopped`).
-If ports are unreachable, Docker started before Tailscale: run `docker compose -f
-docker-compose.data.yml up -d` again.
+What starts on its own (set up by `sudo ./scripts/host-prep.sh`, idempotent):
+
+- `containerd`, `docker` and `tailscaled` are enabled at boot.
+- `docker.service` starts after `tailscaled` and waits up to 60 s for the Tailscale IP.
+- `net.ipv4.ip_nonlocal_bind=1`: Docker can bind ports to the Tailscale IP even if
+  `tailscale0` gets its address late, so the containers never fail to start on boot.
+- Every long-running data service has `restart: unless-stopped` and a health check
+  (Kibana and the benchmark API only come back if they were running before the reboot).
+
+What you must do yourself, once:
+
+| Step | How |
+|---|---|
+| Never sleep on AC power | Settings → Power → Automatic Suspend: off when plugged in; or `sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target` |
+| Keep running with the lid closed | `/etc/systemd/logind.conf`: `HandleLidSwitchExternalPower=ignore`, then `sudo systemctl restart systemd-logind` |
+| Tailscale key never expires | admin console → Machines → `nour-pc` → ⋯ → Disable key expiry |
+| (optional) Power back on after a power cut | BIOS/UEFI: "Restore on AC power loss" = Power On |
+
+### Reboot test (do it once, and again after changing host-prep or the compose file)
+
+1. Before: `./scripts/data-node.sh verify` → `RESULT: OK`; note the topic end offsets.
+2. `sudo reboot`. Do not log in to a desktop session for the first minute (services must
+   not depend on a user login).
+3. From Yesmine's PC: `tailscale ping nour-pc`, then `./scripts/check-from-app-node.sh`
+   until all ports are open. Note how long it took after power-on.
+4. On Nour's PC: `./scripts/data-node.sh verify` → `RESULT: OK`, consumer lag back to
+   near 0, topic offsets higher than before (the collector's queue resent what it buffered).
+5. Record the result (date, time to all-open, pass/fail) in the table below.
+
+| Date | Ports open after power-on | Data node verify | Notes |
+|---|---|---|---|
+| | | | |
+
+If ports are still unreachable after 3 minutes: `systemctl status tailscaled docker`,
+`docker compose -f docker-compose.data.yml ps -a`, then `./scripts/data-node.sh up`.
 
 ## Troubleshooting
 
