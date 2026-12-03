@@ -1,0 +1,32 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Ruff
+        run: ruff check .
+
+      - name: Unit tests
+        run: pytest tests/unit
+
+      - name: Validate compose files
+        run: |
+          cp .env.example .env
+          docker compose -f docker-compose.data.yml config -q
+          docker compose -f docker-compose.app.yml config -q

@@ -1,0 +1,16 @@
+# Last matching pattern wins.
+# TODO: replace @NOUR_GITHUB_USERNAME with Nour's GitHub username.
+
+/ingestion/               @NOUR_GITHUB_USERNAME
+/storage/                 @NOUR_GITHUB_USERNAME
+/experiments/             @NOUR_GITHUB_USERNAME
+/config/                  @NOUR_GITHUB_USERNAME
+/docker-compose.data.yml  @NOUR_GITHUB_USERNAME
+
+/detection/               @Yassminefeki
+/analysis/                @Yassminefeki
+/dashboard/               @Yassminefeki
+/docker-compose.app.yml   @Yassminefeki
+
+/docs/                    @NOUR_GITHUB_USERNAME @Yassminefeki
+/benchmarks/              @NOUR_GITHUB_USERNAME @Yassminefeki

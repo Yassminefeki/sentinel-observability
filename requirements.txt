@@ -1,0 +1,12 @@
+# TODO: pin exact versions once the stack is validated (see README).
+# Runtime
+confluent-kafka
+pymongo
+redis
+neo4j
+elasticsearch
+streamlit
+
+# Dev / CI
+pytest
+ruff

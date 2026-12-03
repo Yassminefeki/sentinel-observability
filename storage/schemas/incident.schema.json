@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Incident",
+  "type": "object",
+  "required": ["service", "metric", "value", "zscore", "status", "created_at"],
+  "properties": {
+    "service": {"type": "string"},
+    "metric": {"type": "string"},
+    "value": {"type": "number"},
+    "zscore": {"type": "number"},
+    "status": {"enum": ["open", "analyzing", "action_proposed", "resolved"]},
+    "created_at": {"type": "string", "format": "date-time"},
+    "report": {"type": ["string", "null"]},
+    "actions": {"type": "array", "items": {"type": "object"}}
+  }
+}

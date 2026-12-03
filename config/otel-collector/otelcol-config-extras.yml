@@ -1,0 +1,43 @@
+# Sentinel extras for the OpenTelemetry Demo collector.
+#
+# Copy this file over src/otel-collector/otelcol-config-extras.yml in the demo checkout
+# and replace <NOUR_TS_IP> with the data node's Tailscale IP.
+#
+# READ BEFORE EDITING:
+# - The demo merges this file LAST, on top of its base otelcol-config.yml.
+# - Maps are merged, but LISTS ARE REPLACED, NOT MERGED. If you override a pipeline's
+#   `exporters`, the new list fully replaces the base one.
+# - Therefore each pipeline's exporters list must be copied IN FULL from the demo's base
+#   config (for the demo version you run), then the kafka/* exporter appended.
+# - The span metrics connector (named `spanmetrics` in the demo base config) MUST stay in the
+#   traces pipeline's exporters, otherwise the demo's span-derived metrics disappear.
+# - The per-signal topic key depends on the collector version: older kafka exporters use a
+#   top-level `topic` (+ `encoding`), newer ones use per-signal blocks such as
+#   `metrics: {topic: ..., encoding: ...}` / `traces:` / `logs:`. Check the kafka exporter
+#   README for the collector-contrib version bundled with the demo.
+
+exporters:
+  kafka/metrics:
+    brokers: ["<NOUR_TS_IP>:9092"]
+    topic: otel.metrics
+    encoding: otlp_json
+  kafka/traces:
+    brokers: ["<NOUR_TS_IP>:9092"]
+    topic: otel.traces
+    encoding: otlp_json
+  kafka/logs:
+    brokers: ["<NOUR_TS_IP>:9092"]
+    topic: otel.logs
+    encoding: otlp_json
+
+# Pipeline overrides (commented). The lists below are EXAMPLES ONLY: copy the real
+# exporters list of each pipeline from the demo's base config, then append kafka/*.
+#
+# service:
+#   pipelines:
+#     metrics:
+#       exporters: [<copy base metrics exporters here>, kafka/metrics]
+#     traces:
+#       exporters: [<copy base traces exporters here, including spanmetrics>, kafka/traces]
+#     logs:
+#       exporters: [<copy base logs exporters here>, kafka/logs]

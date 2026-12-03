@@ -1,0 +1,21 @@
+[project]
+name = "sentinel"
+version = "0.0.0"
+description = "Sentinel: NoSQL observability platform (academic project)"
+requires-python = ">=3.12"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["."]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["common", "ingestion", "storage", "detection", "analysis", "dashboard", "experiments"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"
