@@ -274,8 +274,7 @@ def cleanup() -> None:
     res = elastic.get_client().delete_by_query(
         index=elastic.INDEX_PATTERN,
         query={"prefix": {"service": "st-"}},
-        ignore_unavailable=True,
-        refresh=True,
+        ignore_unavailable=True,  # no refresh: the writer role has no `maintenance` privilege
     )
     print(f"elasticsearch: {res.get('deleted', 0)} logs deleted")
 
