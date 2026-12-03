@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 *credentials*.env
+*credentials*.env.*
 
 # Python
 __pycache__/

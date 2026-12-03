@@ -230,3 +230,62 @@ def test_runs_outside_the_suite_are_not_scored():
     manual = _exp("kafka-queue", "accounting", 0) | {"in_suite": False}
     r = evaluation.evaluate([manual], [], T0, T0 + timedelta(hours=1))
     assert r.experiments == [] and r.recall == 0.0
+
+
+# ----------------------------------------------------------------- close / invalid
+def test_close_an_open_record_and_exclude_it_from_scoring(monkeypatch):
+    import mongomock
+
+    from storage import mongodb
+
+    fake = mongomock.MongoClient(tz_aware=True)["sentinel"]
+    monkeypatch.setattr(mongodb, "get_db", lambda: fake)
+    exp_id = mongodb.insert_experiment(
+        {
+            "scenario": "shipping-slowdown",
+            "flag": "intlShippingSlowdown",
+            "start": T0,
+            "duration_s": 300,
+            "status": "running",
+            "target_service": "shipping",
+        }
+    )
+    assert [r["id"] for r in scenarios.open_experiments(mongodb)] == [exp_id]
+    closed = scenarios.close_experiment(mongodb, exp_id, note="data node offline")
+    assert closed["end"] == T0 + timedelta(seconds=300) and closed["status"] == "invalid"
+    assert scenarios.open_experiments(mongodb) == []
+    with pytest.raises(SystemExit):  # never overwrite a real end
+        scenarios.close_experiment(mongodb, exp_id)
+    rec = mongodb.list_experiments()[0]
+    r = evaluation.evaluate([rec], [_inc("shipping", 1)], T0, T0 + timedelta(hours=1))
+    assert r.experiments == []  # invalid runs are not scored
+
+
+def test_failed_final_write_still_restores_the_flag(flag_file, monkeypatch, capsys):
+    class BrokenStore(FakeStore):
+        def update_experiment(self, exp_id, fields):
+            raise ConnectionError("data node offline")
+
+    monkeypatch.setattr(scenarios, "_countdown", lambda s: None)
+    scenarios.run(scenarios.get("payment-failure"), flag_file, store=BrokenStore())
+    assert flag_file.get_variant("paymentFailure") == "off"
+    assert "experiments.scenarios close 1 --status done" in capsys.readouterr().err
+
+
+def test_close_rejects_a_malformed_id(monkeypatch):
+    from storage import mongodb
+
+    with pytest.raises(SystemExit, match="not an experiment id"):
+        scenarios.close_experiment(mongodb, "6b11a2xxxxxxxxxxxxxxxxxx")
+
+
+def test_open_records_include_an_explicit_null_end(monkeypatch):
+    import mongomock
+
+    from storage import mongodb
+
+    fake = mongomock.MongoClient(tz_aware=True)["sentinel"]
+    monkeypatch.setattr(mongodb, "get_db", lambda: fake)
+    null_end = mongodb.insert_experiment({"scenario": "a", "flag": "f", "start": T0, "end": None})
+    mongodb.insert_experiment({"scenario": "b", "flag": "f", "start": T0, "end": T0})
+    assert [r["id"] for r in scenarios.open_experiments(mongodb)] == [null_end]

@@ -26,7 +26,7 @@ import signal
 import sys
 import time
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -356,7 +356,16 @@ def run(
         doc["status"] = status
         signal.signal(signal.SIGTERM, old_handler)
         if store and exp_id:
-            store.update_experiment(exp_id, {"end": doc["end"], "status": status})
+            try:
+                store.update_experiment(exp_id, {"end": doc["end"], "status": status})
+            except Exception as exc:  # data node unreachable: say how to close the record
+                print(
+                    f"WARNING: could not record the end of experiment {exp_id} ({exc}).\n"
+                    f"  The flag was restored. Close the record when MongoDB is back:\n"
+                    f"  python -m experiments.scenarios close {exp_id} --status {status} "
+                    f"--end {doc['end'].isoformat()}",
+                    file=sys.stderr,
+                )
     print(f"{scenario.name} {status}: {doc['start']:%H:%M:%S} -> {doc['end']:%H:%M:%S} UTC")
     if status == "interrupted":
         raise KeyboardInterrupt
@@ -397,6 +406,50 @@ def suite(
             _countdown(cooldown)
 
 
+def open_experiments(store: Any) -> list[dict]:
+    """Experiment records that have no `end` (a run whose final write never happened)."""
+    db = store.get_db()
+    # {"end": None} matches a missing `end` and an explicit null
+    return [store._out(d) for d in db[store.EXPERIMENTS].find({"end": None})]
+
+
+def close_experiment(
+    store: Any,
+    experiment_id: str,
+    status: str = "invalid",
+    end: datetime | None = None,
+    note: str | None = None,
+) -> dict:
+    """Give an open record its `end` (default start + duration_s) and a final status.
+
+    `invalid` runs are kept for the record but not scored by experiments/evaluation.py.
+    Only records without an `end` are changed.
+    """
+    from bson import ObjectId
+
+    db = store.get_db()
+    if not ObjectId.is_valid(experiment_id):
+        raise SystemExit(
+            f"{experiment_id!r} is not an experiment id (24 hex characters); "
+            "run `close` without an id to list the open records"
+        )
+    rec = db[store.EXPERIMENTS].find_one({"_id": ObjectId(experiment_id)})
+    if rec is None:
+        raise SystemExit(f"no experiment {experiment_id}")
+    if rec.get("end"):
+        raise SystemExit(f"experiment {experiment_id} already has an end ({rec['end']})")
+    start = rec["start"] if rec["start"].tzinfo else rec["start"].replace(tzinfo=UTC)
+    fields: dict[str, Any] = {
+        "end": end or start + timedelta(seconds=rec.get("duration_s") or 300),
+        "status": status,
+        "closed_manually_at": _now(),
+    }
+    if note:
+        fields["note"] = note
+    store.update_experiment(experiment_id, fields)
+    return {"id": experiment_id, "scenario": rec.get("scenario"), **fields}
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -413,6 +466,16 @@ def main(argv: list[str] | None = None) -> None:
     )
     s.add_argument("--from", dest="start_from", help="resume an interrupted suite at this scenario")
     rs = sub.add_parser("restore", help="set every flag back to off")
+    c = sub.add_parser("close", help="close an experiment record that has no end")
+    c.add_argument("experiment_id", nargs="?", help="omit to list the open records")
+    c.add_argument(
+        "--status",
+        default="invalid",
+        choices=["invalid", "done", "interrupted", "failed"],
+        help="invalid (default) = kept but not scored",
+    )
+    c.add_argument("--end", help="ISO end time (default: start + duration)")
+    c.add_argument("--note", help="why it was closed by hand")
     for p in (r, s, rs):
         p.add_argument("--flagd-file", default=DEFAULT_FLAGD_FILE)
     for p in (r, s):
@@ -438,6 +501,21 @@ def main(argv: list[str] | None = None) -> None:
             run(sc, flags, a.duration, a.variant, a.dry_run)
         elif a.cmd == "suite":
             suite(FlagFile(a.flagd_file), a.gap, a.names, a.duration, a.start_from)
+        elif a.cmd == "close":
+            store = _store()
+            if store is None:
+                sys.exit(1)
+            if not a.experiment_id:
+                for rec in open_experiments(store):
+                    print(
+                        f"{rec['id']}  {rec.get('scenario')}  start {rec.get('start')}  "
+                        f"status {rec.get('status')}"
+                    )
+                return
+            end = datetime.fromisoformat(a.end) if a.end else None
+            if end and end.tzinfo is None:
+                end = end.replace(tzinfo=UTC)
+            print(close_experiment(store, a.experiment_id, a.status, end, a.note))
         elif a.cmd == "restore":
             print("reset to off:", FlagFile(a.flagd_file).reset_all() or "nothing to change")
     except KeyboardInterrupt:

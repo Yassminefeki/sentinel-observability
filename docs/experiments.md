@@ -62,7 +62,17 @@ $APP python -m experiments.scenarios suite --from cart-failure    # resume after
 $APP python -m experiments.scenarios restore                      # every flag back to off
 ```
 
-Ctrl-C or `docker stop` restores the flag before exiting. If the container cannot write
+Ctrl-C or `docker stop` restores the flag before exiting. If the data node is unreachable when a run
+ends, the flag is still restored and the runner prints the command that closes the record
+later. To list and close records left without an `end`:
+
+```bash
+$APP python -m experiments.scenarios close                       # list open records
+$APP python -m experiments.scenarios close <id> --note "data node offline"   # status invalid
+```
+
+An `invalid` run is kept in `experiments` (and still excluded from the detector's baseline)
+but not scored by the evaluation. If the container cannot write
 the flag file, add `--user "$(id -u):$(id -g)"` after `run`.
 
 Rules for clean measurements: the detector needs a 10-minute warm-up after a restart, so

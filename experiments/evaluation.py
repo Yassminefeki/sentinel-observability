@@ -123,7 +123,12 @@ def evaluate(
     """Pure function: match incidents to fault windows."""
     grace = timedelta(seconds=grace_s)
     faults = [  # runs of scenarios outside the frozen suite (in_suite false) are not scored
-        e for e in experiments if e.get("flag") and e.get("start") and e.get("in_suite", True)
+        e
+        for e in experiments
+        if e.get("flag")
+        and e.get("start")
+        and e.get("in_suite", True)
+        and e.get("status") != "invalid"  # closed by hand after a failed run: not scored
     ]
     report = Report(since=since, until=until, grace_s=grace_s)
     explained: set[int] = set()
