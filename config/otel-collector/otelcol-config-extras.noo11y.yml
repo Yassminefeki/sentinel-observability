@@ -1,0 +1,39 @@
+# Same as otelcol-config-extras.yml, for `make start-minimal-noo11y` (no Jaeger, Prometheus,
+# OpenSearch): the pipelines only keep the demo's debug exporter and span_metrics.
+# Check the exporter names against the release tag you checked out (see the main file).
+
+connectors:
+  span_metrics:
+    metrics_flush_interval: 15s
+
+exporters:
+  kafka/sentinel:
+    brokers: ["100.66.211.28:9092"]   # Nour's Tailscale IP (NOUR_TS_IP)
+    client_id: otel-collector-sentinel
+    timeout: 10s
+    traces:
+      topic: otel.traces
+      encoding: otlp_json
+    metrics:
+      topic: otel.metrics
+      encoding: otlp_json
+    logs:
+      topic: otel.logs
+      encoding: otlp_json
+    producer:
+      compression: lz4
+      max_message_bytes: 2000000
+    sending_queue:
+      queue_size: 1000
+    retry_on_failure:
+      enabled: true
+      max_elapsed_time: 60s
+
+service:
+  pipelines:
+    traces:
+      exporters: [debug, span_metrics, kafka/sentinel]
+    metrics:
+      exporters: [debug, kafka/sentinel]
+    logs:
+      exporters: [debug, kafka/sentinel]

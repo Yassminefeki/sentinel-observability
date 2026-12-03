@@ -1,36 +1,53 @@
-"""otel.logs -> Elasticsearch."""
+"""otel.logs -> Elasticsearch (daily indices sentinel-logs-YYYY.MM.DD)."""
 
 from __future__ import annotations
 
-from typing import Any
+import logging
+import os
+import time
 
-from common.config import get_settings, setup_logging
-from ingestion.kafka_runner import run_consumer
-from storage import elastic
+from common.config import get_settings
+from ingestion import kafka_runner
+from ingestion.logs import iter_log_docs
+from storage import elastic, redis_store
 
-log = setup_logging("logs-consumer")
-
-
-def flatten_logs(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    """Turn an OTLP/JSON ExportLogsServiceRequest into flat log records."""
-    records: list[dict[str, Any]] = []
-    for rl in payload.get("resourceLogs", []):
-        resource = rl.get("resource", {})
-        for sl in rl.get("scopeLogs", []):
-            for record in sl.get("logRecords", []):
-                records.append({"resource": resource, **record})
-    return records
-
-
-def handle(payload: dict[str, Any]) -> None:
-    records = flatten_logs(payload)
-    log.info("received %d log record(s)", len(records))
-    elastic.index_logs(records)
+log = logging.getLogger("sentinel.logs")
 
 
 def main() -> None:
-    settings = get_settings()
-    run_consumer(settings, settings.topic_logs, "sentinel-logs", handle, log)
+    retention_days = int(os.environ.get("LOG_RETENTION_DAYS", "3"))
+    elastic.ensure_template()
+    counters = {"logs": 0, "indexed": 0, "failed": 0}
+    last_cleanup = [0.0]
+
+    def handle(payloads: list[dict]) -> None:
+        docs = [d for p in payloads for d in iter_log_docs(p)]
+        if not docs:
+            return
+        ok, failed = elastic.index_logs(docs)
+        counters["logs"] += len(docs)
+        counters["indexed"] += ok
+        counters["failed"] += failed
+        if failed:
+            log.warning("%d log documents rejected by Elasticsearch", failed)
+
+    def tick(force: bool) -> dict:
+        if not force and time.time() - last_cleanup[0] > 3600:
+            removed = elastic.delete_old_indices(retention_days)
+            if removed:
+                log.info("deleted old indices %s", removed)
+            last_cleanup[0] = time.time()
+        return dict(counters)
+
+    kafka_runner.run(
+        name="logs-consumer",
+        topic=get_settings().topic_logs,
+        group_id="sentinel-logs",
+        handle=handle,
+        tick=tick,
+        tick_every_s=30,
+        heartbeat=redis_store.heartbeat,
+    )
 
 
 if __name__ == "__main__":

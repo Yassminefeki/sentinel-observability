@@ -19,7 +19,9 @@ COPY analysis/ analysis/
 COPY dashboard/ dashboard/
 COPY experiments/ experiments/
 
-RUN useradd --create-home --uid 1000 sentinel
+# Source files can arrive without read permission for others (e.g. umask 077): fix them
+# so the non-root user can read them.
+RUN chmod -R a+rX /app && useradd --create-home --uid 1000 sentinel
 USER sentinel
 
 CMD ["python", "-c", "print('Set a command for this service in the compose file.')"]

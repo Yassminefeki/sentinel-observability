@@ -1,44 +1,59 @@
-"""otel.traces -> MongoDB (spans) + Neo4j (service dependency graph)."""
+"""otel.traces -> MongoDB (spans, TTL) + Neo4j (service graph, flushed every 10 s)."""
 
 from __future__ import annotations
 
-from typing import Any
+import os
+import time
 
-from common.config import get_settings, setup_logging
-from ingestion.kafka_runner import run_consumer
-from storage import mongodb, neo4j_store
-
-log = setup_logging("traces-consumer")
-
-
-def flatten_spans(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    """Turn an OTLP/JSON ExportTraceServiceRequest into flat spans with their service name."""
-    spans: list[dict[str, Any]] = []
-    for rs in payload.get("resourceSpans", []):
-        service = _service_name(rs.get("resource", {}))
-        for ss in rs.get("scopeSpans", []):
-            for span in ss.get("spans", []):
-                spans.append({"service": service, **span})
-    return spans
-
-
-def _service_name(resource: dict[str, Any]) -> str:
-    for attr in resource.get("attributes", []):
-        if attr.get("key") == "service.name":
-            return attr.get("value", {}).get("stringValue", "unknown")
-    return "unknown"
-
-
-def handle(payload: dict[str, Any]) -> None:
-    spans = flatten_spans(payload)
-    log.info("received %d span(s)", len(spans))
-    mongodb.insert_spans(spans)
-    neo4j_store.upsert_service_edges(spans)
+from common.config import get_settings
+from ingestion import kafka_runner
+from ingestion.spans import ServiceGraph, iter_spans
+from storage import mongodb, redis_store
+from storage import neo4j_store as graph_store
 
 
 def main() -> None:
-    settings = get_settings()
-    run_consumer(settings, settings.topic_traces, "sentinel-traces", handle, log)
+    mongodb.ensure_indexes()
+    graph_store.ensure_schema()
+    graph = ServiceGraph(
+        cache_size=int(os.environ.get("SPAN_CACHE_SIZE", "100000")),
+        pending_ttl_s=float(os.environ.get("SPAN_PENDING_TTL_S", "60")),
+    )
+    store_spans = os.environ.get("STORE_SPANS", "true").lower() == "true"
+    counters = {"spans": 0, "spans_inserted": 0, "edges_written": 0}
+
+    def handle(payloads: list[dict]) -> None:
+        docs = []
+        now = time.time()
+        for p in payloads:
+            for span in iter_spans(p):
+                graph.add(span, now)
+                docs.append(span)
+        counters["spans"] += len(docs)
+        if store_spans and docs:
+            counters["spans_inserted"] += mongodb.insert_spans(docs)
+
+    def tick(force: bool) -> dict:
+        graph.expire_pending()
+        services, edges, deps = graph.drain()
+        graph_store.write_graph(services, edges, deps)
+        counters["edges_written"] += len(edges)
+        return {
+            **counters,
+            "pending_parents": len(graph.pending),
+            "dropped_pending": graph.dropped_pending,
+        }
+
+    kafka_runner.run(
+        name="traces-consumer",
+        topic=get_settings().topic_traces,
+        group_id="sentinel-traces",
+        handle=handle,
+        tick=tick,
+        tick_every_s=10,
+        heartbeat=redis_store.heartbeat,
+        batch_size=200,
+    )
 
 
 if __name__ == "__main__":

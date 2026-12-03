@@ -1,40 +1,50 @@
-# Sentinel extras for the OpenTelemetry Demo collector.
-# Copy to <opentelemetry-demo>/src/otel-collector/otelcol-config-extras.yml and replace <NOUR_TS_IP>.
+# Sentinel additions to the OpenTelemetry Demo collector (owner: Nour).
+# Copy over src/otel-collector/otelcol-config-extras.yml in Yesmine's demo checkout, then:
+#   docker compose restart otel-collector && docker logs -f otel-collector
 #
-# READ BEFORE EDITING:
-# - The demo merges this file LAST (after otelcol-config.yml, -full.yml, -observability.yml).
-# - Maps are merged, but LISTS ARE REPLACED, NOT MERGED: each exporters list below must
-#   repeat, in full, the list from the demo's base config (here otelcol-config-observability.yml,
-#   loaded by both `make start` and `make start-minimal`), then append kafka/*.
-# - span_metrics (connector) MUST stay in the traces exporters, otherwise the span-derived
-#   metrics disappear from the metrics pipeline.
-# - The per-signal topic key depends on the collector version. This file targets
-#   collector-contrib 0.166.0 (COLLECTOR_CONTRIB_IMAGE in the demo's .env), which uses
-#   per-signal blocks `traces:` / `metrics:` / `logs:` with `topic` and `encoding`.
-#   Older versions used a top-level `topic` and `encoding`.
+# The demo merges this file LAST (after otelcol-config.yml, -full.yml, -observability.yml):
+# maps are merged, LISTS ARE REPLACED. Each pipeline's exporters list below repeats, in full,
+# the list from the demo's otelcol-config-observability.yml, then appends kafka/sentinel.
+# span_metrics (connector) MUST stay in the traces exporters.
+# Targets collector-contrib 0.166.0 (COLLECTOR_CONTRIB_IMAGE in the demo's .env): the kafka
+# exporter takes per-signal blocks traces:/metrics:/logs: with topic and encoding.
+#
+# This version is for `make start-minimal` (Jaeger, Prometheus and OpenSearch are running).
+# For `make start-minimal-noo11y` use otelcol-config-extras.noo11y.yml instead.
+
+connectors:
+  span_metrics:
+    # emit RED metrics every 15 s, so each 30 s Sentinel window gets two points (default is 60 s)
+    metrics_flush_interval: 15s
 
 exporters:
-  kafka/metrics:
-    brokers: ["<NOUR_TS_IP>:9092"]
-    metrics:
-      topic: otel.metrics
-      encoding: otlp_json
-  kafka/traces:
-    brokers: ["<NOUR_TS_IP>:9092"]
+  kafka/sentinel:
+    brokers: ["100.66.211.28:9092"]   # Nour's Tailscale IP (NOUR_TS_IP)
+    client_id: otel-collector-sentinel
+    timeout: 10s
     traces:
       topic: otel.traces
       encoding: otlp_json
-  kafka/logs:
-    brokers: ["<NOUR_TS_IP>:9092"]
+    metrics:
+      topic: otel.metrics
+      encoding: otlp_json
     logs:
       topic: otel.logs
       encoding: otlp_json
+    producer:
+      compression: lz4
+      max_message_bytes: 2000000      # broker and topics accept 2 MiB
+    sending_queue:
+      queue_size: 1000                # Nour's PC off: drop after the queue fills, never block the demo
+    retry_on_failure:
+      enabled: true
+      max_elapsed_time: 60s
 
 service:
   pipelines:
     traces:
-      exporters: [debug, otlp_grpc/jaeger, span_metrics, kafka/traces]
+      exporters: [otlp_grpc/jaeger, debug, span_metrics, kafka/sentinel]   # span_metrics must stay
     metrics:
-      exporters: [debug, otlp_http/prometheus, kafka/metrics]
+      exporters: [otlp_http/prometheus, debug, kafka/sentinel]
     logs:
-      exporters: [debug, opensearch, kafka/logs]
+      exporters: [opensearch, debug, kafka/sentinel]

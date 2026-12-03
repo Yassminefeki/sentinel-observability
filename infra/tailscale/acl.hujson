@@ -1,0 +1,16 @@
+// Tailscale access rules for Sentinel. Paste into admin console -> Access controls.
+// Replace yesmine-pc's IP with the output of `tailscale ip -4` on Yesmine's PC.
+{
+  "hosts": {
+    "nour-pc": "100.66.211.28",
+    "yesmine-pc": "100.101.1.2"
+  },
+  "acls": [
+    // Yesmine's PC (collector, detector, analyzer, dashboard, k6) -> Kafka and the databases
+    {"action": "accept", "src": ["yesmine-pc"], "dst": ["nour-pc:9092,27017,6379,7474,7687,9200,5601"]},
+    // Nour's PC -> dashboard and demo
+    {"action": "accept", "src": ["nour-pc"], "dst": ["yesmine-pc:8501,8080"]}
+    // SSH between the PCs, if wanted:
+    // {"action": "accept", "src": ["nour-pc", "yesmine-pc"], "dst": ["nour-pc:22", "yesmine-pc:22"]}
+  ]
+}

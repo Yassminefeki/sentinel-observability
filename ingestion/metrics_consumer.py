@@ -1,39 +1,59 @@
-"""otel.metrics -> MongoDB (history) + Redis (current state)."""
+"""otel.metrics -> 30 s windows -> MongoDB (metric_windows, service_kpis)
++ Redis (latest KPIs, series, pub/sub).
+
+Windows stay in memory until they close (window end + grace). A crash can lose the
+windows still open (under a minute of metrics); closed windows are upserted, so a
+replay after restart does not create duplicates.
+"""
 
 from __future__ import annotations
 
-from typing import Any
+import logging
+import os
+from datetime import UTC, datetime
 
-from common.config import get_settings, setup_logging
-from ingestion.kafka_runner import run_consumer
+from common.config import get_settings
+from ingestion import kafka_runner
+from ingestion.metrics_agg import WindowAggregator
 from storage import mongodb, redis_store
 
-log = setup_logging("metrics-consumer")
-
-
-def flatten_metrics(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    """Turn an OTLP/JSON ExportMetricsServiceRequest into flat data points.
-
-    TODO: handle gauge, sum and histogram data points and keep resource/service attributes.
-    """
-    points: list[dict[str, Any]] = []
-    for rm in payload.get("resourceMetrics", []):
-        for sm in rm.get("scopeMetrics", []):
-            for metric in sm.get("metrics", []):
-                points.append({"name": metric.get("name"), "raw": metric})
-    return points
-
-
-def handle(payload: dict[str, Any]) -> None:
-    points = flatten_metrics(payload)
-    log.info("received %d metric(s)", len(points))
-    mongodb.insert_metric_points(points)
-    redis_store.update_current_metrics(points)
+log = logging.getLogger("sentinel.metrics")
 
 
 def main() -> None:
-    settings = get_settings()
-    run_consumer(settings, settings.topic_metrics, "sentinel-metrics", handle, log)
+    agg = WindowAggregator(
+        window_s=int(os.environ.get("METRICS_WINDOW_S", "30")),
+        grace_s=int(os.environ.get("METRICS_GRACE_S", "20")),
+    )
+    mongodb.ensure_indexes()
+    written = {"metric_docs": 0, "kpi_docs": 0}
+
+    def handle(payloads: list[dict]) -> None:
+        for p in payloads:
+            agg.add_request(p)
+
+    def tick(force: bool) -> dict:
+        metric_docs, kpi_docs = agg.pop_closed(datetime.now(UTC), force=force)
+        if metric_docs:
+            mongodb.upsert_metric_windows(metric_docs)
+        if kpi_docs:
+            mongodb.upsert_kpis(kpi_docs)
+            redis_store.publish_kpis(kpi_docs)
+        written["metric_docs"] += len(metric_docs)
+        written["kpi_docs"] += len(kpi_docs)
+        if kpi_docs:
+            log.debug("closed window %s: %d services", kpi_docs[0]["window_start"], len(kpi_docs))
+        return {**written, **agg.stats, "open_windows": len(agg.windows), "series": len(agg.prev)}
+
+    kafka_runner.run(
+        name="metrics-consumer",
+        topic=get_settings().topic_metrics,
+        group_id="sentinel-metrics",
+        handle=handle,
+        tick=tick,
+        tick_every_s=5,
+        heartbeat=redis_store.heartbeat,
+    )
 
 
 if __name__ == "__main__":

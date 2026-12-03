@@ -28,26 +28,34 @@ Details: [docs/architecture.md](docs/architecture.md), [docs/data-model.md](docs
 - Python 3.12 for local development
 - App node only: a clone of the [OpenTelemetry Demo](https://github.com/open-telemetry/opentelemetry-demo)
 
-> **TODO:** pin exact image versions (`KAFKA_VERSION`, `ELASTIC_VERSION`, k6) and Python
-> package versions before v0.1-core. The values in `.env.example` are placeholders.
+Pinned: Kafka `4.0.0`, Elasticsearch/Kibana `8.15.0`, `mongo:7`, `redis:7`, `neo4j:5-community`.
+> **TODO:** pin k6, the OpenTelemetry Demo release tag and Python package versions before v0.1-core.
 
 ## Quick start
 
 ### Data node (Nour)
 ```bash
-cp .env.example .env          # set NOUR_TS_IP, BIND_IP=<Nour's Tailscale IP>, passwords, versions
-docker compose -f docker-compose.data.yml up -d
+sudo ./scripts/host-prep.sh   # once: vm.max_map_count for Elasticsearch, Docker starts after Tailscale
+cp .env.example .env          # set NOUR_TS_IP, BIND_IP=<Nour's Tailscale IP>, passwords
+docker compose -f docker-compose.data.yml up -d --build
+./scripts/check-data-node.sh          # containers, ports, topics, lag, row counts, memory
+./scripts/check-data-node.sh peek     # one raw message per topic
 docker compose -f docker-compose.data.yml --profile kibana up -d kibana   # optional
 ```
+Health checks order the startup: Kafka healthy → topics created → each consumer starts once
+its databases are healthy (1–2 min the first time). Tailscale access rules:
+[infra/tailscale/acl.hujson](infra/tailscale/acl.hujson). From the app node,
+`./scripts/check-from-app-node.sh` tests every port from the host and from a container.
 
 ### App node (Yesmine)
 ```bash
 cp .env.example .env          # set NOUR_TS_IP, YESMINE_TS_IP, BIND_IP=<Yesmine's Tailscale IP>
 docker compose -f docker-compose.app.yml up -d
 ```
-Collector (targets collector-contrib 0.166.0, started with `make start-minimal`): copy `config/otel-collector/otelcol-config-extras.yml` into the demo
-(`src/otel-collector/otelcol-config-extras.yml`), replace `<NOUR_TS_IP>`, and read the
-comments at the top of the file before overriding pipelines. Dashboard: `http://<YESMINE_TS_IP>:8501`.
+Collector (targets collector-contrib 0.166.0, started with `make start-minimal`): copy
+`config/otel-collector/otelcol-config-extras.yml` (or the `.noo11y` variant for
+`make start-minimal-noo11y`) into the demo as `src/otel-collector/otelcol-config-extras.yml`,
+and read the comments at the top of the file before overriding pipelines. Dashboard: `http://<YESMINE_TS_IP>:8501`.
 
 Without the data node: uncomment the standalone URIs in `.env`, then
 `docker compose -f docker-compose.app.yml --profile standalone up -d`.
