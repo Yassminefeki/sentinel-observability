@@ -76,8 +76,17 @@
               "proposed",
               "approved",
               "rejected",
-              "done"
+              "done",
+              "manual",
+              "failed"
             ]
+          },
+          "result": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "what the action engine did"
           }
         }
       }

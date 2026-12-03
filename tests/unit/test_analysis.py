@@ -62,6 +62,18 @@ def test_actions_depend_on_metric_and_serialise():
     assert kinds["restart_service"]["status"] == "proposed"
 
 
+class FakeExecutor:
+    class flags:  # noqa: N801 - mimics the FlagStore attribute
+        @staticmethod
+        def available():
+            return False
+
+    def run(self, action, incident):
+        if action["mode"] == "automatic":
+            return {**action, "status": "done", "result": "ok"}
+        return action
+
+
 class FakeMongo:
     def __init__(self, incident):
         self.incident = incident
@@ -81,12 +93,13 @@ def test_process_one_stores_report_and_actions(monkeypatch):
     fake = FakeMongo(dict(INCIDENT))
     monkeypatch.setattr(incident_analyzer, "mongodb", fake)
     monkeypatch.setattr(incident_analyzer.llm_client, "generate", lambda p: "## Summary\nok")
-    assert incident_analyzer.process_one() is True
-    assert incident_analyzer.process_one() is False
+    assert incident_analyzer.process_one(FakeExecutor()) is True
+    assert incident_analyzer.process_one(FakeExecutor()) is False
     incident_id, fields = fake.updates[0]
     assert incident_id == "abc" and fields["status"] == "action_proposed"
     assert fields["report"].startswith("## Summary")
-    assert any(a["kind"] == "notify" for a in fields["actions"])
+    notify = next(a for a in fields["actions"] if a["kind"] == "notify")
+    assert notify["status"] == "done"
 
 
 def test_process_one_retries_then_gives_up(monkeypatch):
@@ -96,9 +109,9 @@ def test_process_one_retries_then_gives_up(monkeypatch):
     monkeypatch.setattr(incident_analyzer.evidence_builder, "build_evidence", broken)
     fake = FakeMongo(dict(INCIDENT))
     monkeypatch.setattr(incident_analyzer, "mongodb", fake)
-    incident_analyzer.process_one()
+    incident_analyzer.process_one(FakeExecutor())
     assert fake.updates[-1][1]["status"] == "open"
     fake.incident = dict(INCIDENT, analysis_attempts=2)
-    incident_analyzer.process_one()
+    incident_analyzer.process_one(FakeExecutor())
     last = fake.updates[-1][1]
     assert last["status"] == "action_proposed" and "failed" in last["report"]

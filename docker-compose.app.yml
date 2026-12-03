@@ -29,6 +29,10 @@ services:
     <<: *python
     mem_limit: 256m
     command: ["python", "-m", "analysis.incident_analyzer"]
+    volumes:
+      # The demo's flag folder (flagd reloads it on change): lets an approved
+      # disable_feature_flags action switch a fault flag off.
+      - ${DEMO_FLAGD_DIR:-../opentelemetry-demo/src/flagd}:/flagd
 
   dashboard:
     <<: *python

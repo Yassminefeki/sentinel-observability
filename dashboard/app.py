@@ -9,6 +9,7 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
+from analysis.actions import recent_notifications
 from storage import mongodb, neo4j_store, redis_store
 
 st.set_page_config(page_title="Sentinel", layout="wide")
@@ -49,6 +50,11 @@ def service_graph(minutes: int) -> dict:
 
 
 @st.cache_data(ttl=CACHE_S)
+def notifications() -> list[dict]:
+    return recent_notifications(redis_store.get_client(), 10)
+
+
+@st.cache_data(ttl=CACHE_S)
 def incidents(status: str | None) -> list[dict]:
     return mongodb.list_incidents(100, status=status)
 
@@ -71,7 +77,18 @@ def page_overview() -> None:
     proposed = safe(incidents, "action_proposed", default=[]) or []
     c1, c2 = st.columns(2)
     c1.metric("Open incidents", len(open_inc))
-    c2.metric("Awaiting operator", len(proposed))
+    waiting = sum(
+        1 for inc in proposed for a in inc.get("actions") or []
+        if a.get("mode") == "operator" and a.get("status", "proposed") == "proposed"
+    )
+    c2.metric("Actions awaiting an operator", waiting)
+
+    notes = safe(notifications, default=[]) or []
+    if notes:
+        st.subheader("Notifications")
+        for n in notes:
+            when = datetime.fromtimestamp(float(n.get("time", 0)), UTC).strftime("%H:%M:%S")
+            st.write(f"`{when}` **{n.get('service')}** {n.get('metric')}: {n.get('text')}")
 
     st.subheader("Latest 30 s window per service")
     rows = safe(latest_kpis, default=[]) or []
@@ -181,6 +198,8 @@ def page_incidents() -> None:
                 c1, c2, c3 = st.columns([6, 1, 1])
                 c1.write(f"**{act['kind']}** ({act['mode']}, {act.get('status', 'proposed')}): "
                          f"{act['reason']}")
+                if act.get("result"):
+                    c1.caption(f"Result: {act['result']}")
                 pending = act["mode"] == "operator" and act.get("status", "proposed") == "proposed"
                 if pending and c2.button("Approve", key=f"ok-{inc['id']}-{i}"):
                     _set_action_status(inc, i, "approved")
@@ -195,9 +214,14 @@ def page_incidents() -> None:
 
 
 def _set_action_status(inc: dict, index: int, status: str) -> None:
-    acts = list(inc.get("actions") or [])
-    acts[index] = {**acts[index], "status": status}
-    mongodb.update_incident(inc["id"], {"actions": acts})
+    # Re-read the incident: the cached copy may predate the analyzer's last update.
+    fresh = mongodb.get_incident(inc["id"]) or inc
+    acts = list(fresh.get("actions") or [])
+    if index < len(acts) and acts[index].get("status", "proposed") == "proposed":
+        acts[index] = {**acts[index], "status": status}
+        mongodb.update_incident(inc["id"], {"actions": acts})
+        if status == "approved":
+            st.toast("Approved: the analyzer runs it within 20 s")
     incidents.clear()
     st.rerun()
 
