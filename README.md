@@ -45,7 +45,7 @@ docker compose -f docker-compose.data.yml --profile kibana up -d kibana   # opti
 cp .env.example .env          # set NOUR_TS_IP, YESMINE_TS_IP, BIND_IP=<Yesmine's Tailscale IP>
 docker compose -f docker-compose.app.yml up -d
 ```
-Collector: copy `config/otel-collector/otelcol-config-extras.yml` into the demo
+Collector (targets collector-contrib 0.166.0, started with `make start-minimal`): copy `config/otel-collector/otelcol-config-extras.yml` into the demo
 (`src/otel-collector/otelcol-config-extras.yml`), replace `<NOUR_TS_IP>`, and read the
 comments at the top of the file before overriding pipelines. Dashboard: `http://<YESMINE_TS_IP>:8501`.
 
