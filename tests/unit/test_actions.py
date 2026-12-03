@@ -115,11 +115,10 @@ def test_approved_manual_and_failing_actions(tmp_path):
 # ------------------------------- execution through the storage helpers (mongomock)
 @pytest.fixture
 def db(monkeypatch):
-    import mongomock
-
     from storage import mongodb
+    from tests.unit.fake_mongo import AtomicDatabase
 
-    fake = mongomock.MongoClient(tz_aware=True)["sentinel"]
+    fake = AtomicDatabase()
     monkeypatch.setattr(mongodb, "get_db", lambda: fake)
     return fake
 
