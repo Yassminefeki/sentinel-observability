@@ -26,6 +26,8 @@ system (3 Dec 2026), so the waits are predictable.
       Jaeger `http://localhost:8080/jaeger/ui`.
 - [ ] Dashboard: sign in as operator in the sidebar, then **Mark resolved** any old open
       incident so the Incidents page starts clean.
+- [ ] Dashboard: switch on **Live (refresh every 10 s)** in the sidebar, so incidents and
+      action results appear without clicking.
 - [ ] Backup video open in another window (see "If something goes wrong").
 
 ## Script
@@ -47,7 +49,8 @@ payment now fails, the way a bad deploy or an expired token would."
   last 5 windows. A busier service is caught in one window.
 
 **2:15 – Incident (30 s).** *Incidents* page: new `checkout` / `error_rate` incident
-(`low_volume`), then `payment`. Point at the notification on *Overview* (automatic
+(low-volume error rule), then `payment`; unresolved incidents are listed first and the
+newest one opens by itself. Point at the notification on *Overview* (automatic
 `notify` action).
 
 **2:45 – AI report (60 s).** Open the incident: the report (Groq, `openai/gpt-oss-120b`)
@@ -60,10 +63,11 @@ databases: KPI history (MongoDB/Redis), error spans (MongoDB), error logs
 **3:45 – Human in the loop (30 s).** Sign out → the buttons disappear (viewer is
 read-only). Sign back in → **Approve** `disable_feature_flags`. Within ~2 s the action shows
 `done`, result "switched off: paymentFailure (was 100%)"; the flags tab shows `off`.
-Mention the audit trail: who approved, when, and each step of the action.
+Switch on **Show audit trail** under the incident: who approved, when, and each step of
+the action (proposed → approved → executing → done).
 
 **4:15 – Recovery (30 s).** Shop: an order goes through. *Services* → `checkout`: error
-rate back to 0 within a window or two. Leave `restart_service` unapproved: "not needed, and
+rate back to 0 within a window or two, the incident marked by a red dashed line. Leave `restart_service` unapproved: "not needed, and
 restarts stay manual by design".
 
 **4:45 – Close (15 s).** "Detected in about two minutes, explained in seconds, fixed with
