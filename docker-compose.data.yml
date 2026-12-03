@@ -91,7 +91,7 @@ services:
 
   mongodb:
     restart: unless-stopped
-    image: mongo:7
+    image: mongo:7.0.48
     command: ["--wiredTigerCacheSizeGB", "1"]   # otherwise it takes about half of the RAM
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:-root}
@@ -108,7 +108,7 @@ services:
 
   redis:
     restart: unless-stopped
-    image: redis:7
+    image: redis:7.4.12
     # infra/redis/start.sh adds the least-privilege ACL users when they are set in .env
     command: ["sh", "/start.sh"]
     environment:
@@ -129,7 +129,7 @@ services:
 
   neo4j:
     restart: unless-stopped
-    image: neo4j:5-community
+    image: neo4j:5.26.27-community
     environment:
       NEO4J_AUTH: neo4j/${NEO4J_PASSWORD}
       NEO4J_server_memory_heap_initial__size: 512m

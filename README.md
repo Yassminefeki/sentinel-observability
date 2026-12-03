@@ -30,8 +30,20 @@ Details: [architecture](docs/architecture.md), [data model](docs/data-model.md),
 - Python 3.12 for local development
 - App node only: a clone of the [OpenTelemetry Demo](https://github.com/open-telemetry/opentelemetry-demo)
 
-Pinned: Kafka `4.0.0`, Elasticsearch/Kibana `8.15.0`, `mongo:7`, `redis:7`, `neo4j:5-community`.
-> **TODO:** pin k6, the OpenTelemetry Demo release tag and Python package versions before v0.1-core.
+### Pinned versions (validated together on 2026-12-03)
+
+| Component | Version |
+|---|---|
+| Kafka | `apache/kafka:4.0.0` (KRaft) |
+| MongoDB | `mongo:7.0.48` |
+| Redis | `redis:7.4.12` |
+| Neo4j | `neo4j:5.26.27-community` |
+| Elasticsearch / Kibana | `8.15.0` |
+| Python image | `python:3.12.16-slim`, packages pinned in `requirements.txt` |
+| k6 | `grafana/k6:2.4.0` |
+| OpenTelemetry Demo | `main` at commit `f03539f3` (3.1.0-338), collector-contrib `0.166.0` |
+
+Pin the demo the same way on a new machine: `git checkout f03539f3` in the demo clone.
 
 ## Quick start
 
@@ -62,8 +74,31 @@ and read the comments at the top of the file before overriding pipelines. Dashbo
 Without the data node: uncomment the standalone URIs in `.env`, then
 `docker compose -f docker-compose.app.yml --profile standalone up -d`.
 
-Benchmarks:
-`docker compose -f docker-compose.app.yml --profile bench run --rm k6 run /scripts/smoke.js`
+The analyzer mounts the demo's flag folder (`DEMO_FLAGD_DIR`, default
+`../opentelemetry-demo/src/flagd`) so an operator-approved action can switch a fault flag off.
+
+## What Sentinel does
+
+1. **Detect** (`detection/`): every 30 s window of every service is scored against the
+   previous hour. Busy services use a z-score on `error_rate`, `p95_ms` and `request_rate`;
+   services with fewer than 5 calls per window use a low-volume rule (at least 3 errors and
+   50 % of the calls failing over the last 5 windows). Incidents go to MongoDB, deduplicated
+   for 5 min with Redis `SET NX EX`. `load-generator` and `frontend-web` are not scored.
+2. **Analyze** (`analysis/`): evidence from the four databases (KPI history, error and slow
+   spans, error logs, callers and dependencies) becomes a bounded prompt; the LLM (Groq by
+   default, offline fallback without a key) writes the report.
+3. **Act**: `notify` and `annotate` run automatically; operator actions wait for
+   **Approve** on the dashboard. `disable_feature_flags` is proposed when a demo fault flag
+   related to the service is on, and switches it off once approved; restart/scale are manual.
+4. **Show** (`dashboard/`): overview, per-service charts, dependency graph, incidents with
+   reports and action buttons.
+
+## Experiments and benchmarks
+
+- Fault scenarios and their evaluation (recall, precision, time to detect): see
+  [docs/experiments.md](docs/experiments.md).
+- Comparative study of the databases (E1-E6) and the pipeline load test: see
+  [docs/benchmarks.md](docs/benchmarks.md); results in `benchmarks/results/`.
 
 ### Local development
 ```bash
