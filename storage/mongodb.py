@@ -6,6 +6,7 @@ Data contract: docs/data-model.md.
 from __future__ import annotations
 
 import os
+import uuid
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import Any
@@ -86,6 +87,8 @@ def ensure_indexes() -> None:
     d[INCIDENTS].create_index(
         [("service", ASCENDING), ("created_at", DESCENDING)], name="service_time"
     )
+    d[INCIDENTS].create_index([("actions.status", ASCENDING)], name="action_status")
+    backfill_action_ids()
     d[EXPERIMENTS].create_index([("start", DESCENDING)], name="start")
     d[AUDIT].create_index([("time", DESCENDING)], name="time")
     d[AUDIT].create_index([("target", ASCENDING), ("time", DESCENDING)], name="target_time")
@@ -239,6 +242,7 @@ def _out(doc: dict[str, Any] | None) -> dict[str, Any] | None:
 def insert_incident(incident: dict[str, Any]) -> str:
     now = _now()
     doc = {"status": "open", "report": None, "actions": [], **incident}
+    doc["actions"] = assign_action_ids(doc.get("actions") or [])
     doc.setdefault("created_at", now)
     doc["updated_at"] = now
     return str(get_db()[INCIDENTS].insert_one(doc).inserted_id)
@@ -285,8 +289,14 @@ def claim_open_incident(stale_after_s: int = 300) -> dict[str, Any] | None:
 
 
 def update_incident(incident_id: str, fields: dict[str, Any], actor: str = "system") -> bool:
-    """Set `fields` on an incident; every change is recorded in the `audit` collection."""
+    """Set `fields` on an incident; every change is recorded in the `audit` collection.
+
+    Replacing the whole `actions` list races with concurrent per-action changes: to change one
+    action, use decide_action / claim_approved_action / finish_action instead.
+    """
     fields = {**fields, "updated_at": _now()}
+    if "actions" in fields:
+        fields["actions"] = assign_action_ids(fields["actions"] or [])
     res = get_db()[INCIDENTS].update_one({"_id": ObjectId(incident_id)}, {"$set": fields})
     if res.matched_count == 1:
         audit_event(
@@ -297,6 +307,149 @@ def update_incident(incident_id: str, fields: dict[str, Any], actor: str = "syst
             | {"fields": sorted(k for k in fields if k != "updated_at")},
         )
     return res.matched_count == 1
+
+
+# ----------------------------------------------------------------- actions
+# Life cycle of one proposed action (analysis/actions.py), one atomic update per step:
+#
+#   proposed --decide_action--> approved | rejected                 (operator, dashboard)
+#   approved --claim_approved_action--> executing                    (analyzer, exactly once)
+#   executing --finish_action--> done | manual | failed              (analyzer, with result)
+#
+# Each step changes a single array element addressed by its `id`, and only if the element is
+# still in the expected state, so concurrent writers can never undo each other's changes.
+ACTION_TRANSITIONS: dict[str, frozenset[str]] = {
+    "proposed": frozenset({"approved", "rejected"}),
+    "approved": frozenset({"executing"}),
+    "executing": frozenset({"done", "manual", "failed"}),
+}
+
+
+def new_action_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+def assign_action_ids(actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Give every action without an `id` a new one (existing ids are kept)."""
+    return [a if a.get("id") else {**a, "id": new_action_id()} for a in actions]
+
+
+def transition_action(
+    incident_id: str,
+    action_id: str,
+    from_status: str,
+    to_status: str,
+    actor: str = "system",
+    extra: dict[str, Any] | None = None,
+) -> bool:
+    """Move one action from `from_status` to `to_status` atomically.
+
+    Returns True if this call changed it; False if the incident or action does not exist or the
+    action is no longer in `from_status` (someone else got there first). Raises ValueError for
+    a transition that is not in ACTION_TRANSITIONS.
+    """
+    if to_status not in ACTION_TRANSITIONS.get(from_status, frozenset()):
+        raise ValueError(f"action transition {from_status!r} -> {to_status!r} is not allowed")
+    now = _now()
+    sets: dict[str, Any] = {
+        "actions.$.status": to_status,
+        "actions.$.updated_at": now,
+        "updated_at": now,
+    }
+    sets |= {f"actions.$.{k}": v for k, v in (extra or {}).items()}
+    res = get_db()[INCIDENTS].update_one(
+        {
+            "_id": ObjectId(incident_id),
+            "actions": {"$elemMatch": {"id": action_id, "status": from_status}},
+        },
+        {"$set": sets},
+    )
+    changed = res.modified_count == 1
+    if changed:
+        audit_event(
+            actor,
+            "action.transition",
+            incident_id,
+            {"action_id": action_id, "from": from_status, "to": to_status},
+        )
+    return changed
+
+
+def decide_action(incident_id: str, action_id: str, decision: str, actor: str) -> bool:
+    """Operator approves or rejects a proposed action. True if this call decided it."""
+    if decision not in ACTION_TRANSITIONS["proposed"]:
+        raise ValueError(f"decision must be 'approved' or 'rejected', not {decision!r}")
+    return transition_action(
+        incident_id,
+        action_id,
+        "proposed",
+        decision,
+        actor,
+        {"decided_by": actor, "decided_at": _now()},
+    )
+
+
+def claim_approved_action(
+    actor: str = "analyzer", incident_id: str | None = None, attempts: int = 5
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Take one approved action for execution (approved -> executing), oldest incident first.
+
+    Returns (incident, action) or None when nothing is waiting. The state change goes through
+    transition_action, so two analyzers can never claim the same action: the loser retries
+    with the next approved action. `incident_id` restricts the search to one incident.
+    """
+    query: dict[str, Any] = {"actions": {"$elemMatch": {"status": "approved"}}}
+    if incident_id:
+        query["_id"] = ObjectId(incident_id)
+    coll = get_db()[INCIDENTS]
+    for _ in range(attempts):
+        candidates = list(coll.find(query, {"actions": 1}).sort("updated_at", ASCENDING).limit(5))
+        if not candidates:
+            return None
+        for doc in candidates:
+            for action in doc.get("actions") or []:
+                if action.get("status") != "approved" or not action.get("id"):
+                    continue
+                inc_id = str(doc["_id"])
+                if transition_action(
+                    inc_id, action["id"], "approved", "executing", actor, {"claimed_at": _now()}
+                ):
+                    incident = get_incident(inc_id)
+                    claimed = next(a for a in incident["actions"] if a.get("id") == action["id"])
+                    return incident, claimed
+    return None
+
+
+def finish_action(
+    incident_id: str,
+    action_id: str,
+    status: str,
+    result: str | None = None,
+    actor: str = "analyzer",
+) -> bool:
+    """Record the outcome of an executing action (done, manual or failed)."""
+    return transition_action(
+        incident_id,
+        action_id,
+        "executing",
+        status,
+        actor,
+        {"result": result, "finished_at": _now()},
+    )
+
+
+def backfill_action_ids() -> int:
+    """Give an id to every stored action that has none (incidents created before ids existed).
+    Returns the number of incidents updated; safe to run any number of times."""
+    coll = get_db()[INCIDENTS]
+    updated = 0
+    for doc in coll.find({"actions": {"$elemMatch": {"id": {"$exists": False}}}}, {"actions": 1}):
+        res = coll.update_one(
+            {"_id": doc["_id"], "actions": doc["actions"]},
+            {"$set": {"actions": assign_action_ids(doc["actions"])}},
+        )
+        updated += res.modified_count
+    return updated
 
 
 # ------------------------------------------------------------------- audit
