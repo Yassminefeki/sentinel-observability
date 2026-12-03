@@ -7,12 +7,21 @@ before it; anomalies become incidents in MongoDB, deduplicated with Redis SET NX
 
 from __future__ import annotations
 
+import os
+import statistics
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from common.config import setup_logging
+from common.connectivity import startup_check
+from detection.baseline import (
+    Interval,
+    clean_history,
+    experiment_intervals,
+    incident_intervals,
+)
 from detection.statistical_methods import DEFAULT_THRESHOLD, baseline
 from storage import mongodb, redis_store
 
@@ -47,6 +56,41 @@ class LowVolumeRule:
 
 
 LOW_VOLUME = LowVolumeRule()
+
+
+def _env_float(name: str, default: float) -> float:
+    return float(os.environ.get(name, default))
+
+
+@dataclass(frozen=True)
+class LowVolumeLatencyRule:
+    """Latency rule for services with too few calls per window for the p95 z-score.
+
+    Fires when the newest window has 1 to `max_calls - 1` calls and, among the last
+    `lookback` windows, at least `confirm` windows with traffic (the newest included) have
+    a p95 at least `factor` times the baseline median AND `min_delta_ms` above it.
+    The baseline is the median p95 of earlier windows with traffic (at least
+    `min_baseline_windows` of them). Thresholds can be set in .env (DETECTOR_LATENCY_*).
+    """
+
+    factor: float = 3.0
+    min_delta_ms: float = 200.0
+    confirm: int = 2
+    lookback: int = 4
+    min_baseline_windows: int = 10
+    max_calls: float = 5
+
+    @classmethod
+    def from_env(cls) -> LowVolumeLatencyRule:
+        return cls(
+            factor=_env_float("DETECTOR_LATENCY_FACTOR", 3.0),
+            min_delta_ms=_env_float("DETECTOR_LATENCY_MIN_DELTA_MS", 200.0),
+            confirm=int(_env_float("DETECTOR_LATENCY_CONFIRM", 2)),
+            lookback=int(_env_float("DETECTOR_LATENCY_LOOKBACK", 4)),
+        )
+
+
+LOW_VOLUME_LATENCY = LowVolumeLatencyRule.from_env()
 
 
 @dataclass(frozen=True)
@@ -157,17 +201,31 @@ def evaluate(
     min_samples: int = MIN_SAMPLES,
     rules: dict[str, MetricRule] = RULES,
     low_volume: LowVolumeRule | None = LOW_VOLUME,
+    low_volume_latency: LowVolumeLatencyRule | None = LOW_VOLUME_LATENCY,
+    excluded: list[Interval] | None = None,
 ) -> list[Anomaly]:
-    """Score the newest window of `series` (oldest first) against the windows before it."""
+    """Score the newest window of `series` (oldest first) against the windows before it.
+
+    `excluded` intervals (experiments, recent incidents) are removed from the baselines
+    only; the windows being scored are always kept.
+    """
     windows = fill_gaps(series)
     if len(windows) < 2:
         return []
-    current, history = windows[-1], windows[:-1][-HISTORY_WINDOWS:]
+    excluded = excluded or []
+    current = windows[-1]
+    history = clean_history(windows[:-1][-HISTORY_WINDOWS:], excluded)
     calls = _num(current.get("calls")) or 0.0
     anomalies: list[Anomaly] = []
     error_rule = rules.get("error_rate")
     if low_volume and error_rule and calls < error_rule.min_calls:
-        hit = _low_volume_errors(service, windows, low_volume, error_rule, min_samples)
+        hit = _low_volume_errors(service, windows, low_volume, error_rule, min_samples,
+                                 excluded)
+        if hit:
+            anomalies.append(hit)
+    latency_rule = rules.get("p95_ms")
+    if low_volume_latency and latency_rule and 1 <= calls < latency_rule.min_calls:
+        hit = _low_volume_latency(service, windows, low_volume_latency, excluded)
         if hit:
             anomalies.append(hit)
     for metric, rule in rules.items():
@@ -206,12 +264,13 @@ def _low_volume_errors(
     rule: LowVolumeRule,
     error_rule: MetricRule,
     min_samples: int,
+    excluded: list[Interval] | None = None,
 ) -> Anomaly | None:
     current = windows[-1]
     if (_num(current.get("errors")) or 0) <= 0:
         return None  # only fire while errors are still happening
     recent = windows[-rule.windows:]
-    history = windows[:-rule.windows][-HISTORY_WINDOWS:]
+    history = clean_history(windows[:-rule.windows][-HISTORY_WINDOWS:], excluded or [])
     if len(history) < min_samples:
         return None
     errors = sum(_num(w.get("errors")) or 0 for w in recent)
@@ -239,13 +298,81 @@ def _low_volume_errors(
     )
 
 
+def _low_volume_latency(
+    service: str,
+    windows: list[dict[str, Any]],
+    rule: LowVolumeLatencyRule,
+    excluded: list[Interval] | None = None,
+) -> Anomaly | None:
+    current = windows[-1]
+    recent = windows[-rule.lookback:]
+    history = clean_history(windows[:-rule.lookback][-HISTORY_WINDOWS:], excluded or [])
+    past = [v for w in history
+            if (_num(w.get("calls")) or 0) > 0 and (v := _num(w.get("p95_ms"))) is not None]
+    if len(past) < rule.min_baseline_windows:
+        return None
+    median = statistics.median(past)
+
+    def slow(w: dict[str, Any]) -> bool:
+        p95 = _num(w.get("p95_ms"))
+        return ((_num(w.get("calls")) or 0) > 0 and p95 is not None
+                and p95 >= rule.factor * median and p95 - median >= rule.min_delta_ms)
+
+    if not slow(current):
+        return None
+    confirmed = [w for w in recent if slow(w)]
+    if len(confirmed) < rule.confirm:
+        return None
+    value = _num(current.get("p95_ms")) or 0.0
+    sigma = max(statistics.pstdev(past), 5.0)
+    return Anomaly(
+        service=service,
+        metric="p95_ms",
+        value=value,
+        zscore=(value - median) / sigma,
+        mean=median,
+        sigma=sigma,
+        window_start=_ts(confirmed[0]["window_start"]),
+        window_end=_ts(current.get("window_end") or current["window_start"]),
+        kpi={"p95_ms": [_num(w.get("p95_ms")) for w in recent],
+             "calls": [_num(w.get("calls")) for w in recent],
+             "baseline_median_ms": median, "confirmed_windows": len(confirmed)},
+        method="low_volume_latency",
+    )
+
+
+EXCLUSION_REFRESH_S = 60
+EXCLUSION_LOOKBACK = timedelta(hours=3)
+
+
 class Detector:
     def __init__(self) -> None:
         self.last_scored: dict[str, datetime] = {}
+        self._exclusions_at: datetime | None = None
+        self._experiments: list[Interval] = []
+        self._incidents: list[dict[str, Any]] = []
+
+    def _refresh_exclusions(self, now: datetime) -> None:
+        """Re-read experiments and recent incidents at most once a minute (two small
+        MongoDB queries); on failure keep the previous ones."""
+        if self._exclusions_at and (now - self._exclusions_at).total_seconds() < \
+                EXCLUSION_REFRESH_S:
+            return
+        try:
+            since = now - EXCLUSION_LOOKBACK
+            self._experiments = experiment_intervals(mongodb.list_experiments(since, now))
+            self._incidents = mongodb.incidents_between(since, now)
+            self._exclusions_at = now
+        except Exception as exc:
+            log.warning("cannot read experiments/incidents for baseline exclusions: %s", exc)
+
+    def exclusions(self, service: str) -> list[Interval]:
+        return self._experiments + incident_intervals(service, self._incidents)
 
     def run_once(self, now: datetime | None = None) -> int:
         now = now or datetime.now(UTC)
         raised = 0
+        self._refresh_exclusions(now)
         for service in redis_store.list_services():
             if service in EXCLUDED_SERVICES:
                 continue
@@ -259,7 +386,7 @@ class Detector:
             if (now - newest_end).total_seconds() > MAX_WINDOW_AGE_S:
                 continue  # service idle or consumer behind: nothing fresh to score
             self.last_scored[service] = newest
-            for anomaly in evaluate(service, series):
+            for anomaly in evaluate(service, series, excluded=self.exclusions(service)):
                 key = f"{service}:{anomaly.metric}"
                 if not redis_store.try_acquire_incident_lock(key, DEDUP_TTL_S):
                     log.debug("duplicate anomaly %s suppressed", key)
@@ -279,6 +406,7 @@ def main() -> None:
         "detector started (interval %ss, warm-up %s windows, threshold %s)",
         POLL_INTERVAL_S, MIN_SAMPLES, DEFAULT_THRESHOLD,
     )
+    startup_check("detector", ["mongodb", "redis"], log)
     detector = Detector()
     while True:
         try:

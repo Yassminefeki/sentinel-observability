@@ -14,6 +14,7 @@ from typing import Any
 from analysis import actions, evidence_builder, llm_client
 from analysis.flags import FlagStore
 from common.config import get_settings, setup_logging
+from common.connectivity import startup_check
 from storage import mongodb, redis_store
 
 log = setup_logging("analyzer")
@@ -76,25 +77,39 @@ def process_one(executor: actions.Executor) -> bool:
     return True
 
 
-def execute_approved(executor: actions.Executor) -> int:
-    """Run the actions approved on the dashboard. Returns how many were executed."""
+MAX_ACTIONS_PER_CYCLE = 20
+
+
+def execute_approved(executor: actions.Executor, limit: int = MAX_ACTIONS_PER_CYCLE) -> int:
+    """Run the actions approved on the dashboard, one atomic step at a time.
+
+    storage `claim_approved_action` moves one action approved -> executing (only one
+    analyzer can win it), the executor runs it, and `finish_action` records done / manual /
+    failed with the result. Only that action is written; the rest of the incident is never
+    rewritten. Returns how many actions were executed.
+    """
     executed = 0
-    for incident in mongodb.list_incidents(100, status="action_proposed"):
-        current = incident.get("actions") or []
-        if not any(a.get("status") == "approved" for a in current):
-            continue
-        updated = [executor.run(a, incident) for a in current]
-        mongodb.update_incident(incident["id"], {"actions": updated})
-        for before, after in zip(current, updated, strict=True):
-            if before.get("status") == "approved":
-                executed += 1
-                log.info("action %s on %s -> %s: %s", after.get("kind"), after.get("target"),
-                         after.get("status"), after.get("result"))
+    while executed < limit:
+        claimed = mongodb.claim_approved_action(actor="analyzer")
+        if claimed is None:
+            break
+        incident, action = claimed
+        outcome = executor.run({**action, "status": "approved"}, incident)
+        status = outcome.get("status")
+        if status not in ("done", "manual", "failed"):  # the executor refused to run it
+            status, outcome = "failed", {"result": "executor did not run the action"}
+        mongodb.finish_action(incident["id"], action["id"], status, outcome.get("result"))
+        executed += 1
+        log.info("action %s on %s -> %s: %s", action.get("kind"), action.get("target"),
+                 status, outcome.get("result"))
     return executed
 
 
 def main() -> None:
     log.info("analyzer started (interval %ss)", POLL_INTERVAL_S)
+    # Neo4j and Elasticsearch only feed the evidence: without them reports are weaker,
+    # but incidents are still analyzed and actions still run.
+    startup_check("analyzer", ["mongodb", "redis"], log, optional=["neo4j", "elasticsearch"])
     executor = get_executor()
     if not executor.flags.available():
         log.warning("demo flag file not found at %s: disable_feature_flags will not be "

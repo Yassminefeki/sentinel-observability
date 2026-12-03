@@ -11,6 +11,7 @@ import streamlit as st
 
 from analysis.actions import recent_notifications
 from common.config import get_settings
+from common.connectivity import OK, check_all
 from dashboard import auth
 from storage import mongodb, neo4j_store, redis_store
 
@@ -27,6 +28,12 @@ def safe(fn, *args, default=None, **kwargs):
     except Exception as exc:
         st.warning(f"{getattr(fn, '__module__', '')}.{fn.__name__} unavailable: {exc}")
         return default
+
+
+@st.cache_data(ttl=60)
+def connection_problems() -> list[str]:
+    """One message per database the dashboard cannot use (cached for a minute)."""
+    return [r.message() for r in check_all(["mongodb", "redis", "neo4j"]) if r.status != OK]
 
 
 @st.cache_data(ttl=CACHE_S)
@@ -274,4 +281,6 @@ choice = st.sidebar.radio("Sentinel", list(PAGES))
 if st.sidebar.button("Refresh"):
     st.cache_data.clear()
 sidebar_login()
+for problem in connection_problems():
+    st.error(problem)
 PAGES[choice]()

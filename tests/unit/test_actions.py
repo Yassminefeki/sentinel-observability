@@ -112,30 +112,85 @@ def test_approved_manual_and_failing_actions(tmp_path):
     assert ex.run(rejected, {}) == rejected
 
 
-class FakeMongo:
-    def __init__(self, incidents):
-        self.incidents = incidents
-        self.updates = []
+# ------------------------------- execution through the storage helpers (mongomock)
+@pytest.fixture
+def db(monkeypatch):
+    import mongomock
 
-    def list_incidents(self, limit, status=None):
-        return [i for i in self.incidents if i["status"] == status]
+    from storage import mongodb
 
-    def update_incident(self, incident_id, fields):
-        self.updates.append((incident_id, fields))
+    fake = mongomock.MongoClient(tz_aware=True)["sentinel"]
+    monkeypatch.setattr(mongodb, "get_db", lambda: fake)
+    return fake
 
 
-def test_execute_approved_runs_only_approved_actions(monkeypatch, flag_file):
-    incident = dict(INCIDENT, status="action_proposed", actions=[
+def _incident_with(*acts):
+    from storage import mongodb
+
+    inc = mongodb.insert_incident(dict(INCIDENT, status="action_proposed", actions=list(acts)))
+    return inc, mongodb.get_incident(inc)["actions"]
+
+
+def test_execute_approved_runs_only_approved_actions(db, flag_file):
+    from storage import mongodb
+
+    inc, _ = _incident_with(
         {"kind": "notify", "mode": "automatic", "status": "done", "result": "ok"},
         {"kind": "disable_feature_flags", "mode": "operator", "status": "approved",
          "params": {"flags": ["paymentFailure"]}},
         {"kind": "restart_service", "mode": "operator", "status": "proposed"},
-    ])
-    fake = FakeMongo([incident])
-    monkeypatch.setattr(incident_analyzer, "mongodb", fake)
+    )
     ex = Executor(FakeRedis(), FlagStore(flag_file))
     assert incident_analyzer.execute_approved(ex) == 1
-    (_, fields), = fake.updates
-    statuses = [a["status"] for a in fields["actions"]]
-    assert statuses == ["done", "done", "proposed"]
-    assert incident_analyzer.execute_approved(ex) == 1  # fake does not persist: runs again
+    stored = mongodb.get_incident(inc)["actions"]
+    assert [a["status"] for a in stored] == ["done", "done", "proposed"]
+    assert "paymentFailure (was 100%)" in stored[1]["result"]
+    assert FlagStore(flag_file).active_for("payment") == {}
+    assert incident_analyzer.execute_approved(ex) == 0  # nothing approved any more
+    steps = [e["details"] for e in mongodb.list_audit(10, target=inc)
+             if e["action"] == "action.transition"]
+    # both steps are audited (same millisecond, so compared without order)
+    assert {(d["from"], d["to"]) for d in steps} == {
+        ("approved", "executing"), ("executing", "done")}
+
+
+def test_manual_and_failed_outcomes_are_recorded(db, tmp_path):
+    from storage import mongodb
+
+    inc, _ = _incident_with(
+        {"kind": "restart_service", "mode": "operator", "status": "approved"},
+        {"kind": "disable_feature_flags", "mode": "operator", "status": "approved",
+         "params": {"flags": ["paymentFailure"]}},
+    )
+    ex = Executor(FakeRedis(), FlagStore(tmp_path / "missing.json"))
+    assert incident_analyzer.execute_approved(ex) == 2
+    restart, flags = mongodb.get_incident(inc)["actions"]
+    assert restart["status"] == "manual"
+    assert flags["status"] == "failed" and "FileNotFoundError" in flags["result"]
+
+
+def test_two_analyzers_never_run_the_same_action_twice(db, flag_file):
+    import threading
+
+    from storage import mongodb
+
+    inc, _ = _incident_with(*[
+        {"kind": "notify", "mode": "operator", "status": "approved", "reason": f"n{i}"}
+        for i in range(6)
+    ])
+    redis = FakeRedis()
+    counts = {}
+    barrier = threading.Barrier(2)
+
+    def analyzer(name):
+        barrier.wait()
+        counts[name] = incident_analyzer.execute_approved(Executor(redis, FlagStore(flag_file)))
+
+    threads = [threading.Thread(target=analyzer, args=(n,)) for n in ("a", "b")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sum(counts.values()) == 6  # every action executed exactly once overall
+    assert len(actions.recent_notifications(redis, 50)) == 6  # no duplicate side effect
+    assert all(a["status"] == "done" for a in mongodb.get_incident(inc)["actions"])
