@@ -1,14 +1,15 @@
-# TODO: pin exact versions once the stack is validated (see README).
+# Exact versions validated together on 2026-12-03 (Python 3.12.16).
 # Runtime
-confluent-kafka
-pymongo
-redis
-neo4j
-elasticsearch>=8.15,<9   # the 9.x client cannot talk to an 8.x server
-streamlit
-fastapi>=0.110      # benchmark API (benchmarks/bench_api.py)
-uvicorn>=0.29
+confluent-kafka==2.16.2
+pymongo==4.20.2
+redis==8.2.0
+neo4j==6.4.1
+elasticsearch==8.19.3   # stay on 8.x: the 9.x client cannot talk to an 8.x server
+streamlit==1.68.0
+pandas==3.1.2           # imported directly by the dashboard
+fastapi==0.165.1        # benchmark API (benchmarks/bench_api.py)
+uvicorn==0.55.0
 
 # Dev / CI
-pytest
-ruff
+pytest==9.2.0
+ruff==0.17.6

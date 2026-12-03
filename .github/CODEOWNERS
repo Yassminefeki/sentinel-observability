@@ -1,5 +1,4 @@
 # Last matching pattern wins.
-# TODO: replace @NOUR_GITHUB_USERNAME with Nour's GitHub username.
 
 /ingestion/               @ben-slimene-nour-el-houda
 /storage/                 @ben-slimene-nour-el-houda
