@@ -27,7 +27,9 @@ exporters:
       queue_size: 1000
     retry_on_failure:
       enabled: true
-      max_elapsed_time: 60s
+      # 300 s covers a short data-node outage (2 min offline = ~340 requests at ~170/min,
+      # queue_size 1000 holds ~6 min); a longer outage still drops data, never blocks the demo.
+      max_elapsed_time: 300s
 
 service:
   pipelines:
