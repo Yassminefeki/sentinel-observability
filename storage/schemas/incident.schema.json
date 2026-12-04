@@ -126,6 +126,44 @@
     "offline_report": {
       "type": "boolean"
     },
+    "trust": {
+      "type": "object",
+      "description": "Observability trust score of the evidence (analysis/trust.py)",
+      "properties": {
+        "score": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "level": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "components": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "detection_confidence": {
+      "enum": [
+        "high",
+        "medium",
+        "low"
+      ],
+      "description": "Strength of the detection itself (analysis/trust.py)"
+    },
     "analysis_attempts": {
       "type": "integer"
     },
