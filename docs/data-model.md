@@ -68,6 +68,20 @@ incident left in `analyzing` for 5 minutes by a crashed analyzer), `update_incid
 fields, actor="system")` (every update is written to `audit`).
 Functions return the Mongo `_id` as a string field `id`. No TTL.
 
+Fields added by the analyzer since v0.9-rc (`analysis/trust.py`, `analysis/incident_analyzer.py`).
+Incidents analyzed before that have none of them, so readers must treat them as optional:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `trust` | object | observability trust score of the evidence: `score` (0–100), `level` (`high` ≥ 75, `medium` ≥ 50, else `low`), `components` (`freshness`, `observations`, `signals`, `graph`, 0–25 each), `notes` (list of strings) |
+| `detection_confidence` | string | `high` / `medium` / `low`, graded from the detection itself (z-score ≥ 6 high, ≥ 4 medium; low-volume error rule high at ≥ 80 % errors) |
+| `offline_report` | bool | `true` when `report` is the offline fallback (no LLM configured, rate limit, timeout); its text then starts with `[offline fallback report` |
+
+Automatic actions (`mode: automatic`: `notify`, `annotate`, and `disable_feature_flags` only
+when `AUTO_ROLLBACK=true` and both trust level and detection confidence are high) never pass
+through `approved`: the analyzer runs them while it holds the claimed incident and stores them
+directly as `done` / `failed` in the same `update_incident`, audited as `incident.update`.
+
 Each element of `actions` (analysis/actions.py) has an `id` (12 hex characters, assigned by
 `insert_incident` / `update_incident` when missing; older incidents are back-filled when a
 consumer starts) and a `status` that only moves along this life cycle, one atomic update
