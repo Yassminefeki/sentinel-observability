@@ -18,6 +18,8 @@ x-python: &python
     REDIS_URL: ${REDIS_URL}
     NEO4J_URI: ${NEO4J_URI}
     ELASTICSEARCH_URL: ${ELASTICSEARCH_URL}
+    # Off unless set to true in .env or the shell (confidence-gated flag rollback).
+    AUTO_ROLLBACK: ${AUTO_ROLLBACK:-false}
 
 services:
   detector:
