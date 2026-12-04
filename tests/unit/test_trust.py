@@ -118,6 +118,23 @@ def _modes(props):
     return {a.kind: a.mode for a in props}
 
 
+def test_auto_rollback_needs_enough_calls():
+    # Review of #19: payment at 1-2 calls per window, z = 6.7. Trust stays high (it only
+    # loses observation points), confidence is high from z alone: still not automatic.
+    sparse = incident(service="payment", zscore=6.7, kpi={"calls": 2})
+    t = trust.trust_score(sparse, evidence())
+    assert t["level"] == "high" and trust.detection_confidence(sparse) == "high"
+    assert not trust.allows_auto_rollback(sparse, t)
+    at_floor = incident(zscore=6.7, kpi={"calls": trust.AUTO_ROLLBACK_MIN_CALLS})
+    assert trust.allows_auto_rollback(at_floor, trust.trust_score(at_floor, evidence()))
+    # low-volume rules: calls summed over the confirmed windows
+    lv = incident(detection_method="low_volume", value=1.0, kpi={"calls": [2, 2, 2, 2, 2]})
+    assert trust.observed_calls(lv) == 10
+    assert trust.allows_auto_rollback(lv, trust.trust_score(lv, evidence()))
+    lv_sparse = incident(detection_method="low_volume", value=1.0, kpi={"calls": [1, 0, 2, 1]})
+    assert not trust.allows_auto_rollback(lv_sparse, trust.trust_score(lv_sparse, evidence()))
+
+
 def test_rollback_is_operator_unless_auto_rollback():
     flags = {"paymentFailure": "100%"}
     assert _modes(actions.propose_actions(incident(), "", flags))["disable_feature_flags"] == (

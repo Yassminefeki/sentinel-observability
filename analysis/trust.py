@@ -31,6 +31,9 @@ FULL_CALLS = 30
 # Detection confidence for z-score anomalies (the detector's threshold is 3).
 Z_HIGH = 6.0
 Z_MEDIUM = 4.0
+# Automatic rollback also needs enough traffic behind the anomaly: in the demo, payment runs
+# at 1-2 calls per window, where a z-score of 6 is a handful of failed calls (review of #19).
+AUTO_ROLLBACK_MIN_CALLS = 10
 
 
 def _dt(value: Any) -> datetime | None:
@@ -143,9 +146,19 @@ def detection_confidence(incident: dict[str, Any]) -> str:
     return "medium"
 
 
+def observed_calls(incident: dict[str, Any]) -> float:
+    """Calls behind the anomaly: the window's calls, or the sum over the windows a
+    low-volume rule confirmed on."""
+    return _num((incident.get("kpi") or {}).get("calls"))
+
+
 def allows_auto_rollback(incident: dict[str, Any], trust: dict[str, Any] | None) -> bool:
+    """High trust, high detection confidence and at least AUTO_ROLLBACK_MIN_CALLS calls."""
     return (
-        bool(trust) and trust.get("level") == "high" and (detection_confidence(incident) == "high")
+        bool(trust)
+        and trust.get("level") == "high"
+        and detection_confidence(incident) == "high"
+        and observed_calls(incident) >= AUTO_ROLLBACK_MIN_CALLS
     )
 
 

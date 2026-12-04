@@ -52,8 +52,13 @@ docker compose -f docker-compose.data.yml run --rm --no-deps -v "$PWD:/app" \
   --entrypoint python metrics-consumer -m experiments.evaluation \
   --since <session start> --until <session end> --out benchmarks/results
 # any machine with the repository
-python -m reporting.evaluation_report benchmarks/results/detection-<stamp>.json --commit <hash>
+python -m reporting.evaluation_report benchmarks/results/detection-<stamp>.json \
+  --commit <hash> --incidents-from-db
 ```
+
+`--incidents-from-db` also counts how the run's incidents were analysed: real LLM report,
+offline fallback (with its reason, such as the Groq rate limit) or none. *Root cause named*
+counts LLM reports only, so this count is reported next to it.
 
 The generator (`reporting/evaluation_report.py`) refuses an output with no experiments or
 no commit hash, prints the source file and commit on the page, and draws one chart: time to

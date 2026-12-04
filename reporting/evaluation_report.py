@@ -5,9 +5,11 @@ measurement session. Nothing is invented: every number on the page comes from th
 and the page names the file and the commit the run was measured on.
 
     python -m reporting.evaluation_report benchmarks/results/detection-20261210-1830.json \
-        --commit 09c6130
+        --commit 09c6130 --incidents-from-db
 
 Writes docs/evaluation.md and docs/evaluation/time-to-detect.svg (standard library only).
+With --incidents-from-db it also reads the run's incidents from MongoDB (same .env as the
+app services) and counts LLM reports against offline fallbacks.
 """
 
 from __future__ import annotations
@@ -143,7 +145,58 @@ def _yes(value: Any) -> str:
     return "yes" if value else "no"
 
 
-def markdown(data: dict[str, Any], source: str, commit: str) -> str:
+OFFLINE_PREFIX = "[offline fallback report"
+
+
+def report_sources(incidents: list[dict[str, Any]]) -> dict[str, Any]:
+    """How the incidents of the run were analysed: real LLM report, offline fallback (with
+    its reason, e.g. the Groq rate limit), or no report yet."""
+    llm = offline = pending = 0
+    reasons: dict[str, int] = {}
+    for inc in incidents:
+        report = inc.get("report") or ""
+        if not report:
+            pending += 1
+        elif inc.get("offline_report") or report.startswith(OFFLINE_PREFIX):
+            offline += 1
+            first = report.split("\n", 1)[0]
+            reason = first.removeprefix(OFFLINE_PREFIX).strip(" -]") or "unknown"
+            reasons[reason] = reasons.get(reason, 0) + 1
+        else:
+            llm += 1
+    return {
+        "total": len(incidents),
+        "llm": llm,
+        "offline": offline,
+        "pending": pending,
+        "reasons": dict(sorted(reasons.items(), key=lambda kv: -kv[1])),
+    }
+
+
+def _sources_section(src: dict[str, Any] | None) -> list[str]:
+    if src is None:
+        return [
+            "",
+            "AI report sources: not counted (run the generator with `--incidents-from-db`).",
+        ]
+    lines = [
+        "",
+        "## AI report sources",
+        "",
+        f"Of the {src['total']} incidents raised during the run: **{src['llm']}** analysed by "
+        f"the LLM, **{src['offline']}** with the offline fallback, {src['pending']} not "
+        "analysed. *Root cause named* counts LLM reports only, so it is measured over the "
+        "faults whose incidents got one.",
+    ]
+    if src["reasons"]:
+        lines += ["", "| Fallback reason | Incidents |", "|---|---|"]
+        lines += [f"| {r} | {n} |" for r, n in src["reasons"].items()]
+    return lines
+
+
+def markdown(
+    data: dict[str, Any], source: str, commit: str, sources: dict[str, Any] | None = None
+) -> str:
     exps = data["experiments"]
     mttd = data.get("mean_time_to_detect_s")
     lines = [
@@ -185,6 +238,7 @@ def markdown(data: dict[str, Any], source: str, commit: str) -> str:
             f"{_yes(e.get('exact_target'))} | {_yes(e.get('root_cause_named'))} | "
             f"{_yes(e.get('remediation_proposed'))} |"
         )
+    lines += _sources_section(sources)
     fps = data.get("false_positive_incidents") or []
     if fps:
         lines += ["", f"## False positives ({len(fps)})", ""]
@@ -196,7 +250,13 @@ def markdown(data: dict[str, Any], source: str, commit: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def build(source: Path, commit: str, docs: Path = DOCS) -> list[Path]:
+def build(
+    source: Path,
+    commit: str,
+    docs: Path = DOCS,
+    incidents: list[dict[str, Any]] | None = None,
+) -> list[Path]:
+    """`incidents`: the run's incidents (from MongoDB), to count LLM vs fallback reports."""
     if not commit.strip():
         raise EvaluationError("the commit hash of the measured run is required (--commit)")
     data = load(source)
@@ -204,7 +264,8 @@ def build(source: Path, commit: str, docs: Path = DOCS) -> list[Path]:
     chart.parent.mkdir(parents=True, exist_ok=True)
     chart.write_text(time_to_detect_svg(data["experiments"]), encoding="utf-8")
     page = docs / "evaluation.md"
-    page.write_text(markdown(data, source.as_posix(), commit.strip()), encoding="utf-8")
+    sources = report_sources(incidents) if incidents is not None else None
+    page.write_text(markdown(data, source.as_posix(), commit.strip(), sources), encoding="utf-8")
     return [page, chart]
 
 
@@ -215,8 +276,22 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("source", type=Path, help="detection-<stamp>.json from the evaluation")
     ap.add_argument("--commit", required=True, help="commit hash the run was measured on")
     ap.add_argument("--docs", type=Path, default=DOCS)
+    ap.add_argument(
+        "--incidents-from-db",
+        action="store_true",
+        help="read the run's incidents from MongoDB to count LLM vs fallback reports",
+    )
     a = ap.parse_args(argv)
-    for path in build(a.source, a.commit, a.docs):
+    incidents = None
+    if a.incidents_from_db:
+        from datetime import datetime
+
+        from storage import mongodb
+
+        data = load(a.source)
+        since, until = (datetime.fromisoformat(str(data[k])) for k in ("since", "until"))
+        incidents = mongodb.incidents_between(since, until)
+    for path in build(a.source, a.commit, a.docs, incidents):
         print("wrote", path)
 
 

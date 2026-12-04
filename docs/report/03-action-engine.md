@@ -51,9 +51,14 @@ actually on, and runs only after approval. Live test (3 December 2026): `payment
 
 ## Confidence-based automation (off by default)
 
-With `AUTO_ROLLBACK=true`, the flag rollback runs without an operator only when **both** the
-observability trust score is high (≥ 75) and the detection confidence is high (z-score ≥ 6,
-or the low-volume error rule with ≥ 80 % of calls failing). Its reason then says it was
+With `AUTO_ROLLBACK=true`, the flag rollback runs without an operator only when the
+observability trust score is high (≥ 75), the detection confidence is high (z-score ≥ 6, or
+the low-volume error rule with ≥ 80 % of calls failing) **and** at least 10 calls are behind
+the anomaly (the window's calls, or the sum over the windows a low-volume rule confirmed
+on). The last condition came from Nour's review: `payment` runs at 1–2 calls per window in
+the demo, where z = 6.7 was a handful of failed calls and the trust score, which only loses
+observation points, stayed high. `AUTO_ROLLBACK` is passed to the containers explicitly
+(`docker-compose.app.yml`), from `.env` or the shell. Its reason then says it was
 automatic, and the incident update is audited as usual. Every other action keeps its mode;
 restarts and scaling are never automatic. The default is off, so the demo and the evaluation
 keep a human approval for every rollback.
@@ -71,4 +76,5 @@ login for 30 s. No action other than `notify` and `annotate` runs without an ope
   rollback or a feature-flag service API.
 - An action left in `executing` by a crash of the analyzer is not retried automatically.
 - The confidence-based rule is off by default and was not used in the evaluation; its
-  thresholds (trust ≥ 75, z ≥ 6 or ≥ 80 % errors) are design choices, not tuned on data.
+  thresholds (trust ≥ 75, z ≥ 6 or ≥ 80 % errors, ≥ 10 calls) are design choices, not tuned
+  on data.

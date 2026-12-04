@@ -112,3 +112,37 @@ def test_helpers():
         [{"scenario": "<x&y>", "target_service": "s", "time_to_detect_s": 10.0}]
     )
     assert "&lt;x&amp;y&gt;" in svg
+
+
+INCIDENTS = [
+    {"report": "## Summary\nPayment rejects charges", "offline_report": False},
+    {"report": "## Summary\nslow ad", "offline_report": False},
+    {
+        "report": "[offline fallback report - LLM rate limit reached (HTTP 429), retry later]\n\nx",
+        "offline_report": True,
+    },
+    {
+        "report": "[offline fallback report - LLM rate limit reached (HTTP 429), retry later]\n",
+        "offline_report": True,
+    },
+    {"report": "[offline fallback report - no LLM configured]\n"},  # older incident, no flag
+    {"report": None},
+]
+
+
+def test_report_sources():
+    src = er.report_sources(INCIDENTS)
+    assert (src["total"], src["llm"], src["offline"], src["pending"]) == (6, 2, 3, 1)
+    assert src["reasons"] == {
+        "LLM rate limit reached (HTTP 429), retry later": 2,
+        "no LLM configured": 1,
+    }
+
+
+def test_page_reports_llm_vs_fallback(source, tmp_path):
+    page, _ = er.build(source, "09c6130", tmp_path / "docs", incidents=INCIDENTS)
+    md = page.read_text()
+    assert "**2** analysed by the LLM, **3** with the offline fallback, 1 not analysed" in md
+    assert "| LLM rate limit reached (HTTP 429), retry later | 2 |" in md
+    page, _ = er.build(source, "09c6130", tmp_path / "docs2")
+    assert "not counted (run the generator with `--incidents-from-db`)" in page.read_text()
