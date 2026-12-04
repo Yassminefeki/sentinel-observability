@@ -40,10 +40,13 @@ docker compose -f docker-compose.data.yml --profile bench up -d bench-api
 curl -X POST http://$NOUR_TS_IP:8090/setup     # ~1 min; prints sizes and the two checks
 ```
 
-App node (Yesmine's PC), from the repository:
+Data node, same PC, with Yesmine's demo **stopped**. k6 runs next to the databases, so the
+latencies measure the databases and not the Tailscale link (E6 measures that path). k6 shares
+the CPU with them: note `docker stats --no-stream` at each level.
 ```bash
-./benchmarks/run_benchmarks.sh                       # E1-E5, 10/50/100 VUs, ~30 min
-EXPS="e4" LEVELS="10" DURATION=30s ./benchmarks/run_benchmarks.sh   # a quick subset
+bash benchmarks/run_benchmarks.sh                       # E1-E5: 36 runs of 60 s + 15 s pause, ~45 min
+EXPS="e4" LEVELS="10" DURATION=30s bash benchmarks/run_benchmarks.sh   # a quick subset
+RUN_ON=app bash benchmarks/run_benchmarks.sh            # from the app node instead (adds the RTT)
 ```
 
 E6 (with the demo running):
