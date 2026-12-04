@@ -6,15 +6,28 @@ least-privilege `sentinel_app` accounts, and caches reads for 10 s (60 s for the
 
 ## Pages
 
+Built so that someone new to the project understands it from the dashboard alone: plain
+words instead of field names, a unit on every number, a help tooltip on every technical
+term (z-score, p95, trust score, blast radius; all listed in the sidebar under *What do
+these words mean?*), and one colour per meaning, always with a word next to it (green OK /
+healthy, orange late / degraded, red down).
+
 | Page | Shows | Source |
 |---|---|---|
-| Overview | one-line pipeline status, consumer heartbeats (up / stale / down), active incidents, actions waiting for an operator, latest notifications, latest 30 s window of every service | Redis heartbeats and notifications, MongoDB `service_kpis` and `incidents` |
-| Services | request rate, error rate and p50/p95/p99 over the last 2 h for one service, with its incidents drawn as red dashed lines; callers, callees and dependencies | Redis KPI series, MongoDB `incidents`, Neo4j |
-| Dependency graph | the service call graph active in the last N minutes (edges in red when they have errors), databases and brokers | Neo4j |
-| Incidents | every incident, unresolved first: value, baseline, detection rule and window; the observability trust score with its four components, notes and the detection confidence; the AI report; the actions with their status, result and who decided them; the audit trail on demand | MongoDB `incidents`, `audit` |
+| Overview: *How Sentinel works, live* | one sentence on what Sentinel does; the pipeline strip Demo → Collector → Kafka → Consumers → MongoDB / Redis / Neo4j / Elasticsearch → Detector → Analyzer → Actions, each stage with its state, one number and its last sign of life; services healthy / degraded / down, active incidents (unresolved, last 15 min), last detection; one plain sentence per active incident with a link to its story | `storage.status.pipeline_status()` when available, otherwise read by the dashboard: Redis heartbeats and keys, newest MongoDB span and KPI, Neo4j nodes and newest edge, Elasticsearch log count and newest log |
+| Incident story | a plain summary (what broke, which service, since when, status); a timeline with the time between steps: fault injected (from `experiments`), anomaly detected (value against the normal level, z-score), evidence gathered, AI report, fix proposed, approved or rejected and by whom, fix applied, service recovered (first window back near its baseline); *Why we think so*: each piece of evidence with a badge naming the database it came from; the AI report split into facts, hypotheses and recommendations, with the trust score in one sentence; Approve / Reject for operators only | MongoDB `incidents`, `audit`, `experiments`, `service_kpis`, `spans`; Redis; Neo4j; Elasticsearch (evidence rebuilt read-only by `evidence_builder`) |
+| Services | one card per service with its state right now; traffic, errors and latency (median, p95, p99) over the last 2 h with incident periods shaded (anomalous window to the moment the fix was applied); services silent for over an hour are listed but not drawn | Redis latest KPI and KPI series, MongoDB `incidents` |
+| Dependency graph | the call graph coloured by health, databases as cylinders; *What if this service fails?* shows the blast radius (services affected with their distance, the entry point users would notice it on), with the service of the active incident preselected | Neo4j, `analysis.graph_tools.what_if` |
 
-**Live mode.** A sidebar switch re-reads the databases every 10 s (a Streamlit fragment, so
-only the page body reruns and an open incident stays open); off by default.
+**Live and demo modes.** *Live* re-reads the databases every 10 s (a Streamlit fragment, so
+only the page body reruns). *Demo mode* turns live on, enlarges the text and hides the
+detail tables, for presenting. Views can be bookmarked:
+`?page=Incident+story&incident=<id>&demo=1`, `?page=Services&service=payment`,
+`?page=Dependency+graph&focus=payment`.
+
+Screenshots of a full `paymentFailure` run (4 December 2026, fault injected 16:54:40 UTC,
+detected after 86 s, rollback applied 19 s after approval, service back 57 s later) are in
+`docs/report/screenshots/`.
 
 ## Roles
 
@@ -25,7 +38,8 @@ analyzer is working on). Decisions go
 through the atomic `decide_action` helper with actor `operator:<name>`, so the audit trail
 records who decided what; if someone else decided first, the operator is told instead of
 overwriting. Live check: with no password configured, the Incidents page shows no decision
-button on any of 43 incidents.
+button on any of 43 incidents. Messages shown on screen never contain addresses or
+passwords (redacted).
 
 ## Failure behaviour
 
