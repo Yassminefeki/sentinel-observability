@@ -210,6 +210,14 @@ services:
       neo4j: {condition: service_healthy}
       elasticsearch: {condition: service_healthy}
 
+  k6:   # E1-E5 load generator next to the databases (benchmarks/run_benchmarks.sh)
+    image: grafana/k6:2.4.0
+    profiles: ["bench"]
+    mem_limit: 512m
+    volumes:
+      - ./benchmarks/k6:/scripts:ro
+      - ./benchmarks/results:/results
+
   metrics-consumer:   # otel.metrics -> MongoDB (30 s windows, KPIs) + Redis
     <<: *consumer
     command: ["python", "-m", "ingestion.metrics_consumer"]
