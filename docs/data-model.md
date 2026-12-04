@@ -41,8 +41,9 @@ Derived from the span_metrics connector (`traces.span.metrics.calls` and
 | `avg_ms`, `p50_ms`, `p95_ms`, `p99_ms` | number or null | latency in ms; percentiles are interpolated from histogram buckets |
 
 Unique on `(service, window_start)`. Expires after `METRICS_RETENTION_DAYS` (7).
-**No document = no traffic in that window**: the detector should treat a gap as 0 calls,
-not as missing data. A window is written about 20 s after it ends (`METRICS_GRACE_S`).
+**No document = no traffic in that window**: the detector treats a short gap as 0 calls.
+A gap of more than 15 minutes is treated as an outage (missing data), not as zero
+traffic (#27). A window is written about 20 s after it ends (`METRICS_GRACE_S`).
 
 ### `metric_windows`: every metric, per service, per 30 s window
 
@@ -78,7 +79,8 @@ Incidents analyzed before that have none of them, so readers must treat them as 
 | `offline_report` | bool | `true` when `report` is the offline fallback (no LLM configured, rate limit, timeout); its text then starts with `[offline fallback report` |
 
 Automatic actions (`mode: automatic`: `notify`, `annotate`, and `disable_feature_flags` only
-when `AUTO_ROLLBACK=true` and both trust level and detection confidence are high) never pass
+when `AUTO_ROLLBACK=true`, both trust level and detection confidence are high, and at least
+10 calls are behind the anomaly, `AUTO_ROLLBACK_MIN_CALLS`, #24) never pass
 through `approved`: the analyzer runs them while it holds the claimed incident and stores them
 directly as `done` / `failed` in the same `update_incident`, audited as `incident.update`.
 
