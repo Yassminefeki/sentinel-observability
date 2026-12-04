@@ -7,7 +7,11 @@ service every 30 s (`service_kpis`): calls, errors, request rate, error rate and
 p50/p95/p99 latency. The detector reads the last 2 hours of windows per service from Redis
 (`sentinel:kpi:series:<service>`), every 15 s, and scores each new window exactly once.
 A window with no document means no traffic (data contract), so gaps are filled with zero
-calls before scoring.
+calls before scoring. A gap of more than 15 minutes is treated as an outage instead (PCs
+off, consumers down): the windows before it are dropped and the service warms up again
+(10 minutes) before it is scored. Without this, Redis still holding the previous evening's
+windows turned the night into a zero-traffic baseline, and the normal morning request rate
+of every service was flagged (16 false alarms in the first no-fault run, 2026-12-04).
 
 ## Rules
 

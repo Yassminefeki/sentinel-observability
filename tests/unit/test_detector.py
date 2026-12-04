@@ -33,6 +33,32 @@ def test_fill_gaps_inserts_zero_traffic_windows():
     assert filled[1]["p95_ms"] is None
 
 
+def test_fill_gaps_drops_history_before_a_long_outage():
+    # up to MAX_FILL_GAP_WINDOWS missing windows: still quiet traffic, filled with zeros
+    short = fill_gaps([kpi(0), kpi(detector.MAX_FILL_GAP_WINDOWS + 1)])
+    assert len(short) == detector.MAX_FILL_GAP_WINDOWS + 2
+    # one more: an outage, the windows before it are dropped
+    long = fill_gaps([kpi(0), kpi(1), kpi(detector.MAX_FILL_GAP_WINDOWS + 3), kpi(40)])
+    assert [w["window_start"] for w in long[:1]] == [
+        kpi(detector.MAX_FILL_GAP_WINDOWS + 3)["window_start"]
+    ]
+    assert len(long) == 40 - (detector.MAX_FILL_GAP_WINDOWS + 3) + 1
+
+
+def test_no_request_rate_alarm_after_an_overnight_gap():
+    # 2026-12-04: Redis still held the previous evening's windows when the PCs came back,
+    # the 15 h gap became a zero-traffic baseline and every service's normal request rate
+    # was flagged (mean 0, z up to 78) for an hour.
+    overnight = 15 * 3600 // 30
+    yesterday = baseline_series()
+    today = [kpi(40 + overnight + i, calls=60 + (i % 3), p95=20 + (i % 4)) for i in range(40)]
+    for n in range(1, len(today) + 1):
+        assert evaluate("cart", yesterday + today[:n]) == [], n
+    # the restarted baseline still detects a real fault once warmed up
+    spike = kpi(40 + overnight + 40, calls=60, error_rate=0.4)
+    assert [a.metric for a in evaluate("cart", yesterday + today + [spike])] == ["error_rate"]
+
+
 def test_no_anomaly_on_normal_window():
     series = baseline_series() + [kpi(40, calls=61, p95=21)]
     assert evaluate("cart", series) == []

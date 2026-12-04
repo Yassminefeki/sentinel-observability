@@ -33,6 +33,9 @@ WINDOW_S = 30
 HISTORY_WINDOWS = 120  # 1 h of baseline
 MIN_SAMPLES = 20  # 10 min warm-up per service
 MAX_WINDOW_AGE_S = 120  # ignore a service whose newest window is older than this
+# A gap longer than this is a pipeline outage (PCs off, consumers down), not quiet traffic:
+# the windows before it are dropped and the baseline starts again after a new warm-up.
+MAX_FILL_GAP_WINDOWS = 30  # 15 min
 
 # Not backend services: the traffic generator (its errors are mostly calls to services that
 # minimal mode does not start) and browser spans (flushed in bursts).
@@ -153,16 +156,25 @@ def _ts(value: Any) -> datetime:
     return datetime.fromisoformat(str(value))
 
 
-def fill_gaps(series: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def fill_gaps(
+    series: list[dict[str, Any]], max_gap_windows: int = MAX_FILL_GAP_WINDOWS
+) -> list[dict[str, Any]]:
     """Return the series with one entry per 30 s window, oldest first.
 
     A missing window means no traffic (data contract), so it becomes 0 calls, 0 request
-    rate and 0 error rate; latency is unknown (None).
+    rate and 0 error rate; latency is unknown (None). A run of more than `max_gap_windows`
+    missing windows means no data at all (e.g. overnight, Redis still holding yesterday's
+    windows): everything before it is dropped, instead of turning hours of missing data into
+    a zero-traffic baseline that flags every service's normal request rate.
     """
     if not series:
         return []
     by_start = {_ts(k["window_start"]): k for k in series}
     starts = sorted(by_start)
+    for i in range(len(starts) - 1, 0, -1):
+        if (starts[i] - starts[i - 1]).total_seconds() / WINDOW_S - 1 > max_gap_windows:
+            starts = starts[i:]
+            break
     out: list[dict[str, Any]] = []
     t = starts[0]
     step = timedelta(seconds=WINDOW_S)
