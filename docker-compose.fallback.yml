@@ -1,0 +1,9 @@
+# Analyzer without the LLM (offline fallback reports), for the recovery tests and E6 of the
+# measurement session: saves Groq's daily quota. Every report says "no LLM configured".
+#   docker compose -f docker-compose.app.yml -f docker-compose.fallback.yml up -d analyzer
+# Back to the LLM:
+#   docker compose -f docker-compose.app.yml up -d analyzer
+services:
+  analyzer:
+    environment:
+      LLM_API_KEY: ""
