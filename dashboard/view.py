@@ -154,27 +154,6 @@ def audit_line(event: dict[str, Any]) -> str:
     return f"`{clock(event.get('time'))}` **{event.get('actor', '?')}**: {what}"
 
 
-def incident_markers(rows: list[dict[str, Any]], service: str) -> list[dict[str, Any]]:
-    """Incident times for one service, to draw as vertical rules on its KPI charts."""
-    out = []
-    for inc in rows:
-        if inc.get("service") != service:
-            continue
-        when = _as_dt(inc.get("window_end")) or _as_dt(inc.get("created_at"))
-        if when is None:
-            continue
-        metric = inc.get("metric")
-        out.append(
-            {
-                "time": when,
-                "metric": metric,
-                "label": f"{METRIC_LABEL.get(metric, metric or '?')} "
-                f"({METHOD_LABEL.get(inc.get('detection_method') or 'zscore', '?')})",
-            }
-        )
-    return out
-
-
 _HEADING = re.compile(r"^(#{1,6})(?=\s)", re.MULTILINE)
 
 
@@ -184,23 +163,6 @@ def demote_headings(markdown: str | None, level: int = 4) -> str:
 
 
 TRUST_ICON = {"high": "🟢", "medium": "🟡", "low": "🔴"}
-
-
-def trust_line(inc: dict[str, Any]) -> str | None:
-    """'🟢 Trust 82/100 (high) · confidence high: <notes>', or None for older incidents."""
-    trust = inc.get("trust")
-    if not isinstance(trust, dict) or "score" not in trust:
-        return None
-    lvl = trust.get("level", "?")
-    parts = [f"{TRUST_ICON.get(lvl, '⚪')} Observability trust **{trust['score']}/100** ({lvl})"]
-    if inc.get("detection_confidence"):
-        parts.append(f"detection confidence **{inc['detection_confidence']}**")
-    comps = trust.get("components") or {}
-    if comps:
-        parts.append(", ".join(f"{k} {v}/25" for k, v in comps.items()))
-    line = " · ".join(parts)
-    notes = trust.get("notes") or []
-    return line + (f"  \n_{'; '.join(notes)}_" if notes else "")
 
 
 # ------------------------------------------------------------ plain words for the demo
