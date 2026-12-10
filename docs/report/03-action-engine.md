@@ -68,13 +68,3 @@ keep a human approval for every rollback.
 The dashboard is read-only for everyone (viewer). Only a signed-in operator (name + shared
 `OPERATOR_PASSWORD`) sees Approve, Reject and Mark resolved; five wrong passwords lock the
 login for 30 s. No action other than `notify` and `annotate` runs without an operator.
-
-## Limits
-
-- One shared operator password; no per-user accounts or two-person approval.
-- `disable_feature_flags` is specific to the demo; in production the equivalent would be a
-  rollback or a feature-flag service API.
-- An action left in `executing` by a crash of the analyzer is not retried automatically.
-- The confidence-based rule is off by default and was not used in the evaluation; its
-  thresholds (trust ≥ 75, z ≥ 6 or ≥ 80 % errors, ≥ 10 calls) are design choices, not tuned
-  on data.
