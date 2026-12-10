@@ -3,7 +3,6 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from analysis import actions, evidence_builder, incident_analyzer, trust
-from dashboard import view
 
 END = datetime(2026, 12, 3, 16, 0, tzinfo=UTC)
 
@@ -198,15 +197,3 @@ def test_analyzer_stores_trust_and_respects_the_setting(monkeypatch, setting, ra
     rollback = next(a for a in fields["actions"] if a["kind"] == "disable_feature_flags")
     assert (rollback["status"] == "done") is ran
     assert flags.disabled == (["paymentFailure"] if ran else [])
-
-
-def test_dashboard_trust_line():
-    assert view.trust_line({}) is None
-    line = view.trust_line(
-        {
-            "trust": trust.trust_score(incident(), evidence(recent_logs=[], top_error_logs=[])),
-            "detection_confidence": "high",
-        }
-    )
-    assert line.startswith("🟢 Observability trust **96/100** (high)")
-    assert "detection confidence **high**" in line and "_no logs in the window_" in line

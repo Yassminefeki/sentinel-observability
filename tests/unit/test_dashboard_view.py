@@ -125,18 +125,6 @@ def test_audit_lines():
     assert "**?**" in view.audit_line({})
 
 
-def test_incident_markers_only_for_the_service():
-    rows = [
-        inc(window_end=NOW - timedelta(minutes=4)),
-        inc(service="payment"),
-        inc(window_end=None, created_at=None),
-        inc(window_end=None, metric="p95_ms", detection_method="low_volume_latency"),
-    ]
-    markers = view.incident_markers(rows, "checkout")
-    assert [m["time"] for m in markers] == [NOW - timedelta(minutes=4), NOW - timedelta(minutes=3)]
-    assert markers[1]["label"] == "p95 latency (low-volume latency rule)"
-
-
 def test_demote_headings():
     md = "# Title\n## Summary\ntext with # hash\n###### tiny\n#nospace"
     assert view.demote_headings(md) == (

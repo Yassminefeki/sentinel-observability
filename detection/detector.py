@@ -69,9 +69,9 @@ def _env_float(name: str, default: float) -> float:
 class LowVolumeLatencyRule:
     """Latency rule for services with too few calls per window for the p95 z-score.
 
-    Fires when the newest window has 1 to `max_calls - 1` calls and, among the last
-    `lookback` windows, at least `confirm` windows with traffic (the newest included) have
-    a p95 at least `factor` times the baseline median AND `min_delta_ms` above it.
+    Fires when the newest window has 1 to 4 calls (below the p95 rule's `min_calls`) and,
+    among the last `lookback` windows, at least `confirm` windows with traffic (the newest
+    included) have a p95 at least `factor` times the baseline median AND `min_delta_ms` above it.
     The baseline is the median p95 of earlier windows with traffic (at least
     `min_baseline_windows` of them). Thresholds can be set in .env (DETECTOR_LATENCY_*).
     """
@@ -81,7 +81,6 @@ class LowVolumeLatencyRule:
     confirm: int = 2
     lookback: int = 4
     min_baseline_windows: int = 10
-    max_calls: float = 5
 
     @classmethod
     def from_env(cls) -> LowVolumeLatencyRule:
