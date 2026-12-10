@@ -37,8 +37,8 @@ every open or action-proposed incident, one audited update each, and skips incid
 analyzer is working on). Decisions go
 through the atomic `decide_action` helper with actor `operator:<name>`, so the audit trail
 records who decided what; if someone else decided first, the operator is told instead of
-overwriting. Live check: with no password configured, the Incidents page shows no decision
-button on any of 43 incidents. Messages shown on screen never contain addresses or
+overwriting. Live check: with no password configured, the incident page (before the
+redesign) showed no decision button on any of 43 incidents. Messages shown on screen never contain addresses or
 passwords (redacted).
 
 ## Failure behaviour

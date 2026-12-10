@@ -28,15 +28,22 @@
      databases / brokers each service uses in Neo4j (flushed every 10 s).
    - **logs** → Elasticsearch, daily indices, 3-day retention.
 3. The **detector** scores each new KPI window against the service's own baseline
-   (z-score with warm-up and noise floors) and opens incidents in MongoDB, deduplicated
-   with Redis `SET NX EX`.
+   (z-score with warm-up and noise floors; two low-volume rules for services with fewer
+   than 5 calls per window) and opens incidents in MongoDB, deduplicated with Redis
+   `SET NX EX`.
 4. The **analyzer** claims an incident and gathers evidence from the four databases: KPI
    history, error and slow spans, error logs, and neighbours and upstream impact from Neo4j.
-   It then asks an LLM for a report and proposes automatic or operator-approved actions.
+   It scores how far that evidence can be trusted (`analysis/trust.py`, 0–100), asks an
+   LLM for a report (offline fallback without one) and proposes actions from fixed rules:
+   `notify` and `annotate` run at once, the flag rollback waits for an operator.
    `analysis/graph_tools.py` adds what-if impact, silent-service detection and root-cause
    ranking on the graph.
-5. The **dashboard** shows services, the graph and incidents, and records operator
-   approvals; every incident change is written to the `audit` collection.
+5. The **dashboard** shows the live pipeline, services, the graph and each incident as a
+   story, and records operator decisions; every incident change is written to the
+   `audit` collection.
+6. Once an action is approved, the **analyzer** claims it atomically and executes it
+   (switches the demo's fault flag off in the flagd file); the decision and each step are
+   audited.
 
 Data contract: [data-model.md](data-model.md). Message formats: [telemetry-formats.md](telemetry-formats.md).
 

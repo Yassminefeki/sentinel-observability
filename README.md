@@ -1,14 +1,73 @@
 # Sentinel
 
-Sentinel is an academic NoSQL observability platform. Telemetry (metrics, traces, logs) from
-the OpenTelemetry Demo flows through an OpenTelemetry Collector into Apache Kafka 4 (KRaft,
-single broker), where three Python consumers store it in the database best suited to each
-access pattern: metrics in MongoDB (history) and Redis (current state), traces in MongoDB and
-Neo4j (service dependency graph), logs in Elasticsearch. A z-score detector opens
-deduplicated incidents, an analyzer gathers evidence from the four databases and asks an LLM
-for a report, an action engine proposes automatic or operator-approved actions, and a
-Streamlit dashboard shows everything. k6 drives load tests and a comparative study of the
-databases.
+[![ci](https://github.com/Yassminefeki/sentinel-observability/actions/workflows/ci.yml/badge.svg)](https://github.com/Yassminefeki/sentinel-observability/actions/workflows/ci.yml)
+
+**Sentinel watches a running microservice shop, notices when something breaks, explains why
+with evidence from four NoSQL databases, and proposes the fix, which an operator approves
+in one click.**
+
+An academic NoSQL observability project. The shop is the
+[OpenTelemetry Demo](https://github.com/open-telemetry/opentelemetry-demo) (about 15
+services). Its metrics, traces and logs flow through Apache Kafka into the database that
+fits each access pattern:
+
+| Data | Stored in | Why this database |
+|---|---|---|
+| Current state and 2 h series of every service | **Redis** | in-memory reads every 15 s by the detector, pub/sub when a window closes |
+| KPI history, spans, incidents, experiments, audit trail | **MongoDB** | flexible documents, secondary indexes, TTL expiry |
+| Service call graph | **Neo4j** | "who calls whom" and "what breaks if X fails" are path queries |
+| Logs | **Elasticsearch** | full-text search and aggregations |
+
+The choice is backed by a comparative benchmark of each store against MongoDB as the
+general-purpose alternative ([benchmarks](docs/benchmarks.md),
+[ADR 0001](docs/adr/0001-polyglot-persistence.md)).
+
+![Dashboard overview during an injected payment fault](docs/report/screenshots/01-overview-fault.png)
+
+## How it works
+
+```
+OpenTelemetry Demo ─▶ Collector ─▶ Kafka ─▶ 3 consumers ─▶ MongoDB · Redis · Neo4j · Elasticsearch
+                                                                       │
+            Dashboard ◀── Action engine ◀── AI analyzer ◀── Detector ◀─┘
+```
+
+1. **Detect** (`detection/`). Every 30 s window of every service is scored against its own
+   previous hour: a z-score on error rate, p95 latency and request rate for busy services,
+   and two low-volume rules (errors, latency) for services with fewer than 5 calls per
+   window. Incidents go to MongoDB, deduplicated for 5 min with Redis `SET NX EX`.
+   [Method and limits](docs/report/01-detection.md).
+2. **Analyze** (`analysis/`). The analyzer gathers evidence from all four databases (KPI
+   history, error and slow spans, error logs, callers and dependencies), scores how much it
+   can trust that evidence (0–100), and asks an LLM for a report that separates facts from
+   hypotheses. Without an API key or when the LLM is rate-limited, an offline report is
+   written instead. [Evidence, prompt, trust score](docs/report/02-ai-analysis.md).
+3. **Act** (`analysis/actions.py`). Fixed rules, not the LLM, propose actions: `notify` and
+   `annotate` run automatically; the real fix (switching the demo's fault flag off) waits
+   for an operator's **Approve**. Every decision is an atomic update, recorded in the audit
+   trail. [Life cycle and human in the loop](docs/report/03-action-engine.md).
+4. **Show** (`dashboard/`). A Streamlit dashboard meant to be understood without reading
+   the code: the live pipeline, each incident told as a story (timeline, evidence badged
+   by database, report, decision), service charts with incident periods shaded, and the
+   dependency graph with *What if this service fails?*.
+   [Pages and roles](docs/report/04-dashboard.md), [screenshots](docs/report/screenshots/).
+
+Measured on one `paymentFailure` run (4 Dec 2026): fault detected after **86 s**, report
+21 s later, rollback applied **19 s** after the operator's approval, service back to normal
+57 s after that.
+
+## Documentation
+
+| Topic | Document |
+|---|---|
+| Components, data flow, ports | [architecture](docs/architecture.md) |
+| Collections, keys, indexes, graph model | [data model](docs/data-model.md), [telemetry formats](docs/telemetry-formats.md) |
+| Setting up the data node | [deployment](docs/deployment.md) |
+| Users, permissions, network rules | [security](docs/security.md) |
+| Fault injection and detection quality | [experiments](docs/experiments.md), [measurement session](docs/measurement-session.md) |
+| Database comparison E1–E6 | [benchmarks](docs/benchmarks.md) |
+| Report chapters | [detection](docs/report/01-detection.md), [AI analysis](docs/report/02-ai-analysis.md), [action engine](docs/report/03-action-engine.md), [dashboard](docs/report/04-dashboard.md), [evaluation](docs/report/05-evaluation.md) |
+| Running the live demo | [demo script](docs/demo-script.md) |
 
 ## Architecture
 
@@ -19,10 +78,8 @@ Two PCs linked by **Tailscale**:
 | Data node | Nour's PC | Kafka, MongoDB, Redis, Neo4j, Elasticsearch, Kibana (on demand), 3 consumers — `docker-compose.data.yml` |
 | App node | Yesmine's PC | OpenTelemetry Demo (cloned separately), collector extras, detector, analyzer, dashboard, k6 — `docker-compose.app.yml` |
 
-Details: [architecture](docs/architecture.md), [data model](docs/data-model.md),
-[telemetry formats](docs/telemetry-formats.md), [ADR 0001](docs/adr/0001-polyglot-persistence.md),
-[data node deployment](docs/deployment.md), [access control](docs/security.md),
-[fault injection and detection quality](docs/experiments.md), [benchmarks E1–E6](docs/benchmarks.md).
+Both PCs publish their ports only on their Tailscale address; nothing is exposed to the
+internet. Details: [architecture](docs/architecture.md), [deployment](docs/deployment.md).
 
 ## Prerequisites
 - Docker Engine with Docker Compose v2
@@ -71,41 +128,27 @@ Collector (targets collector-contrib 0.166.0, started with `make start-minimal`)
 `make start-minimal-noo11y`) into the demo as `src/otel-collector/otelcol-config-extras.yml`,
 and read the comments at the top of the file before overriding pipelines. Dashboard: `http://<YESMINE_TS_IP>:8501`.
 
+Settings worth knowing in `.env` (see `.env.example`): `GROQ_API_KEY` for real AI reports
+(offline reports without it), `OPERATOR_PASSWORD` to enable Approve / Reject on the
+dashboard (read-only without it), `AUTO_ROLLBACK=false` to keep a human approval for every
+fix. The detector needs 10 minutes of traffic per service before it scores anything.
+
 Without the data node: uncomment the standalone URIs in `.env`, then
 `docker compose -f docker-compose.app.yml --profile standalone up -d`.
 
 The analyzer mounts the demo's flag folder (`DEMO_FLAGD_DIR`, default
 `../opentelemetry-demo/src/flagd`) so an operator-approved action can switch a fault flag off.
 
-## What Sentinel does
-
-1. **Detect** (`detection/`): every 30 s window of every service is scored against the
-   previous hour. Busy services use a z-score on `error_rate`, `p95_ms` and `request_rate`;
-   services with fewer than 5 calls per window use a low-volume rule (at least 3 errors and
-   50 % of the calls failing over the last 5 windows). Incidents go to MongoDB, deduplicated
-   for 5 min with Redis `SET NX EX`. `load-generator` and `frontend-web` are not scored.
-2. **Analyze** (`analysis/`): evidence from the four databases (KPI history, error and slow
-   spans, error logs, callers and dependencies) becomes a bounded prompt; the LLM (Groq by
-   default, offline fallback without a key) writes the report.
-3. **Act**: `notify` and `annotate` run automatically; operator actions wait for
-   **Approve** on the dashboard. `disable_feature_flags` is proposed when a demo fault flag
-   related to the service is on, and switches it off once approved; restart/scale are manual.
-4. **Show** (`dashboard/`): overview, per-service charts, dependency graph, incidents with
-   reports and action buttons.
-
-## Experiments and benchmarks
-
-- Fault scenarios and their evaluation (recall, precision, time to detect): see
-  [docs/experiments.md](docs/experiments.md).
-- Comparative study of the databases (E1-E6) and the pipeline load test: see
-  [docs/benchmarks.md](docs/benchmarks.md); results in `benchmarks/results/`.
-
-### Local development
+## Local development
 ```bash
 python3.12 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
-ruff check . && pytest tests/unit
+ruff check . && ruff format --check . && pytest tests/unit
 ```
+Unit tests need no database (MongoDB and Redis are faked). The integration tests in
+`tests/integration/` run against the real data node and are skipped unless
+`SENTINEL_INTEGRATION=1` is set. CI runs ruff, the unit tests and a compose-file check on
+every pull request.
 
 ## Repository layout
 ```
@@ -113,24 +156,37 @@ common/            shared config (environment variables only)
 config/otel-collector/  collector extras for the OpenTelemetry Demo
 ingestion/         Kafka consumers (metrics, traces, logs)
 storage/           MongoDB, Redis, Neo4j, Elasticsearch access + schemas/
-detection/         z-score detector and statistical methods
-analysis/          evidence builder, LLM client, incident analyzer, action engine
-dashboard/         Streamlit app
+detection/         detector: z-score and low-volume rules
+analysis/          evidence builder, trust score, LLM client, analyzer, action engine
+dashboard/         Streamlit app (pages in app.py, plain-language helpers in view.py, story.py, pipeline.py)
 experiments/       flagd fault scenarios, detection-quality evaluation
+reporting/         evaluation report generator
 benchmarks/        benchmark API, k6 scripts, pipeline monitor, report
 tests/             unit and integration tests
-docs/              architecture, data model, deployment, security, experiments, benchmarks, ADRs
+docs/              architecture, data model, deployment, security, experiments, benchmarks, ADRs, report chapters
 infra/             Tailscale access rules, Redis start-up (ACL users)
 scripts/           host preparation, health checks, synthetic telemetry
 ```
 
-## Branching rules
+## Contributing
+
+The team's working rules, kept for anyone reading the history:
+
 - `main` is protected: changes land only through pull requests (1 approval, code owners, green `ci`).
 - Branches: `feat/<area>-<topic>` (e.g. `feat/ingestion-metrics-mongo`); also `fix/`, `docs/`, `chore/`.
 - **Squash merge** only; the PR title follows **Conventional Commits** (`feat:`, `fix:`, `docs:`, `chore:`...).
 - Daily integration at **5 pm**: merge ready PRs and run both stacks together.
 - Tags: `v0.1-core` (end-to-end pipeline working), `v1.0` (final delivery).
 
+## Project status
+
+- Done: full pipeline, detection, AI analysis with offline fallback, operator-approved
+  rollback, dashboard, access control, database benchmarks.
+- In progress: the joint measurement session that fills the evaluation chapter (recall,
+  precision, time to detect). Known limitation, measured and kept on purpose: about 10
+  false alarms per hour on a no-fault run, all single-window spikes of low or medium
+  confidence, none eligible for an automatic rollback.
+
 ## Team
-- **Nour**: data engineering (Kafka, consumers, databases, experiments).
-- **Yesmine**: detection, AI analysis, dashboard.
+- **Nour**: data engineering (Kafka, consumers, databases, experiments, benchmarks).
+- **Yesmine**: detection, AI analysis, action engine, dashboard.
