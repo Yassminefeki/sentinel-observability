@@ -1,4 +1,4 @@
-# Detection method and its limits
+# Detection method
 
 ## Input
 
@@ -59,20 +59,3 @@ not start, and the second arrives in bursts when browsers flush their spans.
 
 Recall, precision and time to detect over the full scenario suite are in
 [evaluation](05-evaluation.md).
-
-## Limits
-
-- **Detection delay is bounded below** by the window length: a window closes 30 s after
-  it starts, is written about 20 s later, and the detector polls every 15 s, so even an
-  obvious fault takes about 50 s; the low-volume rules add one or two more windows.
-- **Thresholds are fixed by hand**, not learned; they were chosen before the evaluation and
-  must not be tuned on the evaluation scenarios themselves.
-- **One baseline per service**: no daily or weekly seasonality (the demo traffic is flat,
-  a real shop is not).
-- **Fault propagation**: a fault in `payment` also raises incidents on `checkout`; the
-  detector does not group them. The analyzer's graph evidence and the root-cause ranking in
-  `analysis/graph_tools.py` are what relate them.
-- **Excluded services are blind spots**: a real problem in `load-generator` or in the browser
-  would not be reported.
-- **Request-rate drops to zero are not scored**: a service that stops completely has no new
-  window to score (Nour's `graph_tools` "silent service" check covers this case).

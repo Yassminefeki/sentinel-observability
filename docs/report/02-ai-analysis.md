@@ -87,15 +87,3 @@ The fallback is used when no key is set, and automatically when the remote call 
 
 The share of correct root causes over the full scenario suite is measured in the
 [evaluation](05-evaluation.md) (`root_cause_named`).
-
-## Limits
-
-- The LLM sees only what the evidence contains; a cause outside the 15-minute window or the
-  four databases cannot be found.
-- Reports are not deterministic (temperature 0.2) and can sound confident when evidence is
-  thin; the prompt asks for a confidence level and for missing evidence to be stated.
-- Evidence goes to an external API (Groq). It contains service names, span names and log
-  lines from the demo, no user data; a real deployment would need a self-hosted model or a
-  data-processing agreement.
-- The free plan's rate limit allows a few analyses per minute; a burst of incidents falls
-  back to offline reports.

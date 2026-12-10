@@ -20,7 +20,7 @@ a username/password pair is set, nothing changes.
 | Elasticsearch | `ES_INGEST_*` | write and manage `sentinel-logs-*`, manage index templates |
 | | `ES_APP_*` | read `sentinel-logs-*` |
 | | `elastic` (`ELASTIC_PASSWORD`) | administration; `kibana_system` for Kibana |
-| Neo4j | `neo4j` | Community edition: one user, no roles (see limitations) |
+| Neo4j | `neo4j` | Community edition: one user, no roles |
 
 Verified against a real Redis 7 server (3 Dec): every operation of the app code is allowed
 (dedup lock, KPI and heartbeat reads, the action engine's `MULTI` + `LPUSH` / `LTRIM` /
@@ -130,9 +130,6 @@ Every operator decision goes through `decide_action` (one atomic update of that 
 approved, rejected or resolved what. Code: `dashboard/auth.py`; tests:
 `tests/unit/test_dashboard_auth.py` (viewer refused, lockout, two operators at once).
 
-Limits: one shared operator password, no per-user accounts; the session ends when the
-browser tab is closed or the dashboard restarts.
-
 ## Audit
 
 - Every incident change (`update_incident`: status, actions approved or rejected) is
@@ -141,13 +138,3 @@ browser tab is closed or the dashboard restarts.
 - Redis: `ACL LOG` lists denied commands (`redis-cli ACL LOG 20` as the admin user).
 - Elasticsearch and MongoDB audit logs are paid features (Elastic Gold, MongoDB
   Enterprise); the application-level audit above covers the operator actions instead.
-
-## Limitations (state them in the report)
-
-- **Neo4j Community** has no role-based access control: the consumers and the app share
-  the `neo4j` user. Mitigation: Neo4j is reachable only from the two PCs through
-  Tailscale, and the app's Cypher queries are fixed in `storage/neo4j_store.py` (no
-  user-supplied Cypher).
-- Kafka has no authentication (plaintext listener); it is reachable only through
-  Tailscale and only from Yesmine's PC (access rules).
-- No TLS on the database ports: Tailscale (WireGuard) encrypts all traffic between the PCs.

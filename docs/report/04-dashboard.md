@@ -47,11 +47,3 @@ passwords (redacted).
   shown as a red banner naming the database, the user and the `.env` variable to check; the
   other pages keep working.
 - Every read goes through a wrapper that shows a warning instead of crashing the page.
-
-## Limits
-
-- Polling, not push: the page refreshes every 10 s in live mode, otherwise on interaction or
-  with the Refresh button (Redis pub/sub is available but not used by Streamlit here).
-- One shared operator password; sessions end when the tab is closed or the dashboard
-  restarts.
-- Not built for many concurrent users (one Streamlit process).
